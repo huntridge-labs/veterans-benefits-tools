@@ -4,7 +4,7 @@ Open-source job aids for the U.S. Department of Veterans Affairs, by [Huntridge 
 
 ## Why these tools exist
 
-Veterans Benefits Administration (VBA) reviewers, RAA staff, and other VA personnel routinely build Word macros, Excel workbooks, and informal "shadow IT" tools to fill gaps in the official workflow. Those tools rarely survive IT review, can't be audited, and quietly accumulate PII risk.
+Veterans Benefits Administration (VBA) reviewers, staff, and other VA personnel routinely build Word macros, Excel workbooks, and informal "shadow IT" tools to fill gaps in the official workflow. Those tools rarely survive IT review, can't be audited, and quietly accumulate PII risk.
 
 This repo collects open, auditable replacements with three commitments baked in:
 
