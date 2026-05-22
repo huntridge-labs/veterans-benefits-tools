@@ -1,0 +1,25 @@
+# OS metadata
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Editor / IDE
+*.swp
+*.bak
+*~
+.vscode/
+.idea/
+
+# Temporary / scratch
+*.tmp
+*.log
+_*.txt
+
+# Local environment
+.env
+.env.local
+
+# Build artifacts (none expected — these tools are single-file by design)
+dist/
+build/
+node_modules/
