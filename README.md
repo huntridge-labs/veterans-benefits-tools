@@ -14,9 +14,10 @@ This repo collects open, auditable replacements with three commitments baked in:
 
 ## Tools
 
-| Tool | Purpose | Folder |
-|---|---|---|
-| **COD Wizard** | Character of Discharge determinations under 38 CFR § 3.12 and § 3.354 | [`cod-wizard/`](./cod-wizard/) |
+| Tool | Purpose | Folder | Status |
+|---|---|---|---|
+| **COD Wizard** | Character of Discharge determinations under 38 CFR § 3.12 and § 3.354 | [`cod-wizard/`](./cod-wizard/) | Released |
+| **Letter Creator** | Bring-your-own-template mail-merge for VA development and notification letters | [`letter-creator/`](./letter-creator/) | Beta |
 
 More to come.
 

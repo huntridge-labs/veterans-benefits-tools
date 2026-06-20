@@ -1,0 +1,663 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>Letter Creator — docx bookmark spike</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font: 15px/1.5 system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+         margin: 0; padding: 2rem; max-width: 1000px; margin-inline: auto; }
+  h1 { font-size: 1.4rem; margin: 0 0 .25rem; }
+  .sub { color: #666; margin: 0 0 1.5rem; }
+  .drop { border: 2px dashed #999; border-radius: 10px; padding: 2.5rem 1rem;
+          text-align: center; cursor: pointer; transition: background .15s, border-color .15s; }
+  .drop.over { border-color: #2563eb; background: rgba(37,99,235,.07); }
+  .drop input { display: none; }
+  .muted { color: #777; font-size: .9rem; }
+  .summary { display: flex; gap: 1rem; flex-wrap: wrap; margin: 1.25rem 0; }
+  .stat { border: 1px solid #ccc4; border-radius: 8px; padding: .6rem .9rem; min-width: 90px; }
+  .stat b { display: block; font-size: 1.5rem; }
+  table { border-collapse: collapse; width: 100%; margin-top: .5rem; }
+  th, td { text-align: left; padding: .4rem .6rem; border-bottom: 1px solid #ccc4; vertical-align: top; }
+  th { font-size: .8rem; text-transform: uppercase; letter-spacing: .03em; color: #666; }
+  code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .9em; }
+  .tag { font-size: .75rem; padding: .1rem .45rem; border-radius: 999px; white-space: nowrap; }
+  .known { background: #16a34a22; color: #15803d; }
+  .unknown { background: #f59e0b22; color: #b45309; }
+  .err { color: #dc2626; white-space: pre-wrap; }
+  .ok { color: #15803d; }
+  .parts { font-size: .85rem; color: #555; margin-top: .5rem; }
+  .val { width: 100%; box-sizing: border-box; padding: .25rem .4rem; font: inherit; }
+  textarea.val { resize: vertical; min-height: 2.2em; }
+  .val.invalid { border-color: #dc2626; outline-color: #dc2626; background: #dc26260d; }
+  .hint { font-size: .72rem; color: #999; margin-top: .1rem; }
+  button { font: inherit; padding: .45rem .9rem; border-radius: 7px; border: 1px solid #2563eb;
+           background: #2563eb; color: #fff; cursor: pointer; }
+  button:disabled { opacity: .5; cursor: default; }
+  footer { margin-top: 2rem; color: #888; font-size: .8rem; }
+</style>
+</head>
+<body>
+  <h1>Letter Creator — <code>.docx</code> bookmark spike</h1>
+  <p class="sub">De-risk only. Loads a Word <code>.docx</code> entirely in the browser,
+     inflates it with pure JS, and lists every <code>BM_*</code> bookmark it finds —
+     cross-referenced against the field dictionary. No network, no upload (see CSP).</p>
+
+  <label class="drop" id="drop">
+    <input type="file" id="file" accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document">
+    <div><b>Drop a .docx here</b> or click to choose</div>
+    <div class="muted">Try <code>sample-letter.docx</code> in this folder, or a real template.</div>
+  </label>
+
+  <div id="status" class="muted" style="margin-top:1rem"></div>
+  <div id="out"></div>
+
+  <footer>
+    Dictionary: <span id="dictcount">0</span> known bookmark fields baked in.
+    Widget types shown are heuristic guesses (the real tool will use a curated column).
+  </footer>
+
+<script>
+/*==LC_ENGINE_START==*/
+(function (global) {
+  "use strict";
+
+  // ---- The field dictionary, injected at build time from Bookmarks.csv ----
+  const DICT = {"BM_Condition": {"label": "Conditions", "arrayId": "1", "widget": "text", "category": "Letter"}, "BM_DateEnd": {"label": "End Date", "arrayId": "2", "widget": "date", "category": "Dates", "validator": "date"}, "BM_DateofInjury": {"label": "Date of Injury", "arrayId": "3", "widget": "date", "category": "Dates", "validator": "date"}, "BM_DateStart": {"label": "Start Date", "arrayId": "4", "widget": "date", "category": "Dates", "validator": "date"}, "BM_FullVetName": {"label": "Veteran Full Name", "arrayId": "5", "widget": "text", "category": "Veteran"}, "BM_InReply": {"label": "RO/Division/Initials", "arrayId": "6", "widget": "text", "category": "Letter"}, "BM_International": {"label": "Contact Information", "arrayId": "7", "widget": "text", "category": "Letter"}, "BM_Today": {"label": "Today's Date", "arrayId": "8", "widget": "date", "category": "Dates", "validator": "date"}, "BM_VAMCAddress": {"label": "VAMC Address", "arrayId": "9", "widget": "multiline", "category": "Addressee"}, "BM_VetDOB": {"label": "Veteran DOB", "arrayId": "10", "widget": "date", "category": "Veteran", "validator": "date"}, "BM_VeteranFile": {"label": "Vet File Number", "arrayId": "11", "widget": "filenumber", "category": "Veteran", "validator": "filenumber"}, "BM_VetSSN": {"label": "Vet SSN", "arrayId": "12", "widget": "ssn", "category": "Veteran", "validator": "ssn"}, "BM_SecondAttemptNotice": {"label": "Second Attempt Notice", "arrayId": "13", "widget": "text", "category": "Letter"}, "BM_POA": {"label": "POA", "arrayId": "14", "widget": "text", "category": "Addressee"}, "BM_Salutation": {"label": "Salutation", "arrayId": "15", "widget": "salutation", "category": "Addressee"}, "BM_VetAddress": {"label": "Veteran Address", "arrayId": "16", "widget": "multiline", "category": "Veteran"}, "BM_VeteranHeader": {"label": "Veteran Name and File Number", "arrayId": "17", "widget": "multiline", "category": "Veteran"}, "BM_Domestic": {"label": "Contact Information", "arrayId": "18", "widget": "text", "category": "Letter"}, "BM_FederalAddress": {"label": "Federal Address", "arrayId": "19", "widget": "multiline", "category": "Addressee"}, "BM_POACopy": {"label": "POA Copy", "arrayId": "20", "widget": "text", "category": "Addressee"}, "BM_FalIntroduction": {"label": "Fal Introduction", "arrayId": "21", "widget": "multiline", "category": "Letter"}, "BM_FalFederalRecords1": {"label": "Fal Federal Records1", "arrayId": "22", "widget": "multiline", "category": "Addressee"}, "BM_FalAttempts": {"label": "Fal Attempts", "arrayId": "23", "widget": "text", "category": "Letter"}, "BM_FalFederalRecords2": {"label": "Fal Federal Records2", "arrayId": "24", "widget": "multiline", "category": "Addressee"}, "BM_FalFireRelated": {"label": "Fal Fire Related", "arrayId": "25", "widget": "text", "category": "Letter"}, "BM_Contentions": {"label": "Contentions", "arrayId": "26", "widget": "multiline", "category": "Letter"}, "BM_RatingNotification1": {"label": "Rating Notification 1", "arrayId": "27", "widget": "multiline", "category": "Letter"}, "BM_RatingNotification2": {"label": "Rating Notification 2", "arrayId": "28", "widget": "multiline", "category": "Letter"}, "BM_RatingNotification3": {"label": "Rating Notification 3", "arrayId": "29", "widget": "multiline", "category": "Letter"}, "BM_Commissary": {"label": "Commissary", "arrayId": "30", "widget": "text", "category": "Letter"}, "BM_CivilServiceIntro": {"label": "Civil Service Intro", "arrayId": "31", "widget": "multiline", "category": "Veteran"}, "BM_CivilService": {"label": "Civil Service", "arrayId": "32", "widget": "text", "category": "Veteran"}, "BM_VetBranch": {"label": "Veteran Branch", "arrayId": "33", "widget": "branch", "category": "Veteran"}, "BM_VetEOD": {"label": "Vet EOD", "arrayId": "34", "widget": "text", "category": "Veteran"}, "BM_VetRAD": {"label": "Vet RAD", "arrayId": "35", "widget": "text", "category": "Veteran"}, "BM_RepresentationParagraph": {"label": "Representation", "arrayId": "36", "widget": "multiline", "category": "Letter"}, "BM_BenefitType": {"label": "Benefit Type", "arrayId": "37", "widget": "text", "category": "Letter"}, "BM_ITFDate": {"label": "ITF Date", "arrayId": "38", "widget": "date", "category": "Dates", "validator": "date"}, "BM_Body": {"label": "Body", "arrayId": "39", "widget": "multiline", "category": "Letter"}, "BM_VSOPara": {"label": "VSO Paragraph", "arrayId": "40", "widget": "multiline", "category": "Letter"}, "BM_AppDate": {"label": "Apportionment Date", "arrayId": "41", "widget": "date", "category": "Dates", "validator": "date"}, "BM_MissingInfo": {"label": "Missing Info", "arrayId": "42", "widget": "fragment", "category": "Letter"}, "BM_BankAddress": {"label": "Bank Address", "arrayId": "43", "widget": "multiline", "category": "Addressee"}, "BM_FullVetName2": {"label": "Veteran Full Name2", "arrayId": "44", "widget": "text", "category": "Veteran"}, "BM_FullVetName3": {"label": "Veteran Full Name3", "arrayId": "45", "widget": "text", "category": "Veteran"}, "BM_CorrDate": {"label": "Correspondence Date", "arrayId": "46", "widget": "date", "category": "Dates", "validator": "date"}, "BM_MissingSig": {"label": "Missing Sig", "arrayId": "47", "widget": "text", "category": "Letter"}, "BM_Form": {"label": "Form", "arrayId": "48", "widget": "text", "category": "Letter"}, "BM_FormDate": {"label": "Form Received Date", "arrayId": "49", "widget": "date", "category": "Dates", "validator": "date"}, "BM_NODDate": {"label": "NOD Date", "arrayId": "50", "widget": "date", "category": "Dates", "validator": "date"}, "BM_OtherIssues": {"label": "Other Issues", "arrayId": "51", "widget": "text", "category": "Letter"}, "BM_DateRequest": {"label": "Date of Request", "arrayId": "52", "widget": "date", "category": "Dates", "validator": "date"}, "BM_FDCExclusionReason": {"label": "FDC Exclusion Reason", "arrayId": "53", "widget": "multiline", "category": "Letter"}, "BM_DOCFDCClaim": {"label": "DOC FDC Claim", "arrayId": "54", "widget": "text", "category": "Letter"}, "BM_FDCExclusionReason2": {"label": "FDC Exclusion Reason2", "arrayId": "55", "widget": "multiline", "category": "Letter"}, "BM_EvidenceName": {"label": "Evidence Name", "arrayId": "56", "widget": "text", "category": "Letter"}, "BM_MedicalFacility": {"label": "Medical Facility", "arrayId": "57", "widget": "text", "category": "Letter"}, "BM_ReturnDocument": {"label": "Return Document", "arrayId": "58", "widget": "text", "category": "Letter"}, "BM_MediaType": {"label": "Media Type", "arrayId": "59", "widget": "text", "category": "Letter"}, "BM_WhentoSend": {"label": "When to Send", "arrayId": "60", "widget": "text", "category": "Letter"}, "BM_Source": {"label": "Source", "arrayId": "61", "widget": "text", "category": "Letter"}, "BM_ReturnReason": {"label": "Return Reason", "arrayId": "62", "widget": "multiline", "category": "Letter"}, "BM_ThirdPartyReason": {"label": "Third Party Reason", "arrayId": "63", "widget": "multiline", "category": "Addressee"}, "BM_DateofWithDraw": {"label": "Date of Withdraw", "arrayId": "64", "widget": "date", "category": "Dates", "validator": "date"}, "BM_DOC": {"label": "DOC", "arrayId": "65", "widget": "text", "category": "Letter"}, "BM_DOC2": {"label": "DOC2", "arrayId": "66", "widget": "text", "category": "Letter"}, "BM_DateRating": {"label": "Date Rating", "arrayId": "67", "widget": "date", "category": "Dates", "validator": "date"}, "BM_DateRating2": {"label": "Date Rating2", "arrayId": "68", "widget": "date", "category": "Dates", "validator": "date"}, "BM_Days": {"label": "Num Days", "arrayId": "69", "widget": "text", "category": "Letter"}, "BM_AppealWindow": {"label": "Appeal Window", "arrayId": "70", "widget": "text", "category": "Letter"}, "BM_DupDoc": {"label": "Dup Doc", "arrayId": "71", "widget": "text", "category": "Letter"}, "BM_Proposal": {"label": "Proposal", "arrayId": "72", "widget": "text", "category": "Letter"}, "BM_F9Date": {"label": "F9 Date", "arrayId": "73", "widget": "date", "category": "Dates", "validator": "date"}, "BM_SOCDate": {"label": "SOC Date", "arrayId": "74", "widget": "date", "category": "Dates", "validator": "date"}, "BM_DateTimeFrame": {"label": "Date Timeframe", "arrayId": "75", "widget": "date", "category": "Dates", "validator": "date"}, "BM_HearingDate": {"label": "Hearing Date", "arrayId": "76", "widget": "date", "category": "Dates", "validator": "date"}, "BM_HearingTime": {"label": "Hearing Time", "arrayId": "77", "widget": "text", "category": "Letter"}, "BM_HearingLocation": {"label": "Hearing Location", "arrayId": "78", "widget": "text", "category": "Letter"}, "BM_NODDate2": {"label": "NOD Date2", "arrayId": "79", "widget": "date", "category": "Dates", "validator": "date"}, "BM_VAMCName": {"label": "VAMC Name", "arrayId": "80", "widget": "text", "category": "Letter"}, "BM_ITFRejectionReason": {"label": "ITF Rejection Reason", "arrayId": "81", "widget": "multiline", "category": "Letter"}, "BM_RecordsFacility": {"label": "Records Facility", "arrayId": "82", "widget": "multiline", "category": "Letter"}, "BM_RecordsCustodianAddress": {"label": "Records Custodian Address", "arrayId": "83", "widget": "multiline", "category": "Addressee"}, "BM_RecordsCustodianSalutation": {"label": "Records Custodian Salutation", "arrayId": "84", "widget": "salutation", "category": "Addressee"}, "BM_ApportionmentAddress": {"label": "Apportionment Address", "arrayId": "85", "widget": "multiline", "category": "Addressee"}, "BM_ApportionmentSalutation": {"label": "Apportionment Salutation", "arrayId": "86", "widget": "salutation", "category": "Addressee"}, "BM_AttorneyName": {"label": "Attorney Name", "arrayId": "87", "widget": "text", "category": "Addressee"}, "BM_FeeAgreementSigDate": {"label": "Fee Agreement Sig Date", "arrayId": "88", "widget": "date", "category": "Dates", "validator": "date"}, "BM_FeeAgreementReceiptDate": {"label": "Fee Agreement Receipt Date", "arrayId": "89", "widget": "date", "category": "Dates", "validator": "date"}, "BM_AwardDate": {"label": "Award Date", "arrayId": "90", "widget": "date", "category": "Dates", "validator": "date"}, "BM_FeeWithholdingAmount1": {"label": "Fee Withholding Amount1", "arrayId": "91", "widget": "number", "category": "Letter"}, "BM_FeeWithholdingAmount2": {"label": "Fee Withholding Amount2", "arrayId": "92", "widget": "number", "category": "Letter"}, "BM_AttorneyAddress": {"label": "Attorney Address", "arrayId": "93", "widget": "multiline", "category": "Addressee"}, "BM_BenefitRepresented": {"label": "Benefit Represented", "arrayId": "94", "widget": "text", "category": "Letter"}, "BM_VeteranName1": {"label": "Veteran Name1", "arrayId": "95", "widget": "text", "category": "Veteran"}, "BM_VeteranName2": {"label": "Veteran Name2", "arrayId": "96", "widget": "text", "category": "Veteran"}, "BM_VeteranName3": {"label": "Veteran Name3", "arrayId": "97", "widget": "text", "category": "Veteran"}, "BM_VeteranName4": {"label": "Veteran Name4", "arrayId": "98", "widget": "text", "category": "Veteran"}, "BM_Limitations": {"label": "Limitations", "arrayId": "99", "widget": "multiline", "category": "Letter"}, "BM_GenderPronoun": {"label": "Gender Pronoun", "arrayId": "100", "widget": "text", "category": "Veteran"}, "BM_PAName1": {"label": "PA Name1", "arrayId": "101", "widget": "text", "category": "Letter"}, "BM_PAName2": {"label": "PA Name2", "arrayId": "102", "widget": "text", "category": "Letter"}, "BM_PAName3": {"label": "PA Name3", "arrayId": "103", "widget": "text", "category": "Letter"}, "BM_ProposedDate1": {"label": "Proposed Date1", "arrayId": "104", "widget": "date", "category": "Dates", "validator": "date"}, "BM_ProposedDate2": {"label": "Proposed Date2", "arrayId": "105", "widget": "date", "category": "Dates", "validator": "date"}, "BM_ProposedDate3": {"label": "Proposed Date3", "arrayId": "106", "widget": "date", "category": "Dates", "validator": "date"}, "BM_ClaimantResponse": {"label": "Claimant Response", "arrayId": "107", "widget": "multiline", "category": "Veteran"}, "BM_OverpaymentAmount": {"label": "Overpayment Amount", "arrayId": "108", "widget": "number", "category": "Letter"}, "BM_YourReponse": {"label": "Your Response", "arrayId": "109", "widget": "text", "category": "Letter"}, "BM_PAName4": {"label": "PA Name4", "arrayId": "110", "widget": "text", "category": "Letter"}, "BM_PAName5": {"label": "PA Name5", "arrayId": "111", "widget": "text", "category": "Letter"}, "BM_DateRevoked": {"label": "Date Revoked", "arrayId": "112", "widget": "date", "category": "Dates", "validator": "date"}, "BM_FeeAgreementInPlaceAttr": {"label": "Fee Agreement In Place Attr", "arrayId": "113", "widget": "text", "category": "Letter"}, "BM_FeeAgreementInPlaceVet": {"label": "Fee Agreement In Place Vet", "arrayId": "114", "widget": "text", "category": "Veteran"}, "BM_FeeWithholdingCompRetLtr1": {"label": "Fee Withholding Comp Ret Ltr1", "arrayId": "115", "widget": "text", "category": "Letter"}, "BM_FeeWithholdingCompRetLtr2": {"label": "Fee Withholding Comp Ret Ltr2", "arrayId": "116", "widget": "text", "category": "Letter"}, "BM_FeeWithholdingAssessment": {"label": "Fee Withholding Comp Assessment", "arrayId": "117", "widget": "text", "category": "Letter"}, "BM_PastDueBenefits": {"label": "Past Due Benefits", "arrayId": "118", "widget": "text", "category": "Letter"}, "BM_PastDuePercent1": {"label": "Past Due Percent1", "arrayId": "119", "widget": "number", "category": "Letter"}, "BM_PastDuePercent2": {"label": "Past Due Percent2", "arrayId": "120", "widget": "number", "category": "Letter"}, "BM_DecisionType": {"label": "Decision Type", "arrayId": "121", "widget": "text", "category": "Letter"}, "BM_WithheldParagraph": {"label": "Withheld Paragraph", "arrayId": "122", "widget": "multiline", "category": "Letter"}, "BM_AfWhatWeDecided": {"label": "Af What We Decided", "arrayId": "123", "widget": "text", "category": "Letter"}, "BM_AgencyReferralParagraph": {"label": "Agency Referral Paragraph", "arrayId": "124", "widget": "multiline", "category": "Addressee"}, "BM_AgencyList": {"label": "Agency List", "arrayId": "125", "widget": "multiline", "category": "Addressee"}, "BM_CharacterOfService": {"label": "Character Of Service", "arrayId": "126", "widget": "text", "category": "Veteran"}, "BM_VetBenefitIntro": {"label": "Vet Benefit Intro", "arrayId": "127", "widget": "multiline", "category": "Veteran"}, "BM_GrossBenefitAmount": {"label": "Gross Benefit Amount", "arrayId": "128", "widget": "number", "category": "Letter"}, "BM_NetAmountPaid": {"label": "Net Amount Paid", "arrayId": "129", "widget": "number", "category": "Letter"}, "BM_BenVerDisabilityPercent": {"label": "Ben Ver Disability Percent", "arrayId": "130", "widget": "number", "category": "Letter"}, "BM_PercentTitle": {"label": "Percent Title", "arrayId": "131", "widget": "number", "category": "Letter"}, "BM_EffectiveDate": {"label": "Effective Date", "arrayId": "132", "widget": "date", "category": "Dates", "validator": "date"}, "BM_ServiceConnectedStatus": {"label": "Service Connected Status", "arrayId": "133", "widget": "multiline", "category": "Veteran"}, "BM_BenSumDisabilityPercent": {"label": "Ben Sum Disability Percent", "arrayId": "134", "widget": "number", "category": "Letter"}, "BM_AwardChangeDate": {"label": "Award Change Date", "arrayId": "135", "widget": "date", "category": "Dates", "validator": "date"}, "BM_MonthlyAwardAmount": {"label": "Monthly Award Amount", "arrayId": "136", "widget": "number", "category": "Letter"}, "BM_InReceiptOfIu": {"label": "In Receipt Of Iu", "arrayId": "137", "widget": "text", "category": "Letter"}, "BM_PAndTStatus": {"label": "P And T Status", "arrayId": "138", "widget": "multiline", "category": "Letter"}, "BM_InReceiptOfPension": {"label": "In Receipt Of Pension", "arrayId": "139", "widget": "text", "category": "Letter"}, "BM_SpouseBenefitType": {"label": "Spouse Benefit Type", "arrayId": "140", "widget": "text", "category": "Letter"}, "BM_SpouseAwardChangeDate": {"label": "Spouse Award Change Date", "arrayId": "141", "widget": "date", "category": "Dates", "validator": "date"}, "BM_SpouseMonthlyAwardAmount": {"label": "Spouse Monthly Award Amount", "arrayId": "142", "widget": "number", "category": "Letter"}, "BM_ActiveDutyDeath": {"label": "Active Duty Death", "arrayId": "143", "widget": "text", "category": "Letter"}, "BM_ServiceConnectedDeath": {"label": "Service Connected Death", "arrayId": "144", "widget": "text", "category": "Veteran"}, "BM_DeathPAndTStatus": {"label": "Death P And T Status", "arrayId": "145", "widget": "multiline", "category": "Letter"}, "BM_Incomplete8951Reason": {"label": "Incomplete 8951 Reason", "arrayId": "146", "widget": "multiline", "category": "Letter"}, "BM_FiscalYear1": {"label": "Fiscal Year1", "arrayId": "147", "widget": "number", "category": "Letter"}, "BM_FiscalYear2": {"label": "Fiscal Year2", "arrayId": "148", "widget": "number", "category": "Letter"}, "BM_FiscalYear3": {"label": "Fiscal Year3", "arrayId": "149", "widget": "number", "category": "Letter"}, "BM_DrillStartYear": {"label": "Drill Start Year", "arrayId": "150", "widget": "number", "category": "Letter"}, "BM_DrillEndYear": {"label": "Drill End Year", "arrayId": "151", "widget": "number", "category": "Letter"}, "BM_RecordsHolderInReply": {"label": "Records Holder In Reply", "arrayId": "152", "widget": "multiline", "category": "Addressee"}, "BM_FedTreatmentStartDate": {"label": "Fed Treatment Start Date", "arrayId": "153", "widget": "date", "category": "Dates", "validator": "date"}, "BM_FedTreatmentEndDate": {"label": "Fed Treatment End Date", "arrayId": "154", "widget": "date", "category": "Dates", "validator": "date"}, "BM_FedRequestCustodian": {"label": "Fed Request Custodian", "arrayId": "155", "widget": "text", "category": "Addressee"}, "BM_Enclosure13055": {"label": "Enclosure 13055", "arrayId": "156", "widget": "multiline", "category": "Letter"}, "BM_FoiaInReply": {"label": "FOIA In Reply", "arrayId": "157", "widget": "text", "category": "Letter"}, "BM_FeeWithholdingRecoupLtr": {"label": "Fee Withholding Recoup Ltr", "arrayId": "158", "widget": "text", "category": "Letter"}, "BM_PreDAppealInto": {"label": "PreD Appeal Intro", "arrayId": "159", "widget": "text", "category": "Letter"}, "BM_NodClaimOnAppealDate": {"label": "Nod Claim On Appeal Date", "arrayId": "160", "widget": "date", "category": "Dates", "validator": "date"}, "BM_NodItfDate": {"label": "Nod Itf Date", "arrayId": "161", "widget": "date", "category": "Dates", "validator": "date"}, "BM_ContentionsClaimOnAppeal": {"label": "Contentions Claim On Appeal", "arrayId": "162", "widget": "multiline", "category": "Letter"}, "BM_ContentionsClaimWithdrawn": {"label": "Contentions Claim Withdrawn", "arrayId": "163", "widget": "multiline", "category": "Letter"}, "BM_BVADisagreementDate": {"label": "BVA Disagreement Date", "arrayId": "164", "widget": "date", "category": "Dates", "validator": "date"}, "BM_IdesReferralDate": {"label": "Ides Referral Date", "arrayId": "165", "widget": "date", "category": "Dates", "validator": "date"}, "BM_ReturnToServiceNotification": {"label": "Return To Service Notification", "arrayId": "166", "widget": "multiline", "category": "Veteran"}, "BM_ContentionDescription": {"label": "Contentions Description", "arrayId": "167", "widget": "multiline", "category": "Letter"}, "BM_ExamContentions": {"label": "Exam Contentions", "arrayId": "168", "widget": "multiline", "category": "Letter"}, "BM_Vet_File_Number2": {"label": "Vet File Number2", "arrayId": "169", "widget": "filenumber", "category": "Veteran", "validator": "filenumber"}, "BM_RMC_Records": {"label": "RMC Records", "arrayId": "170", "widget": "multiline", "category": "Letter"}, "BM_Records_CD_Provided": {"label": "Records CD Provided", "arrayId": "171", "widget": "multiline", "category": "Letter"}, "BM_FOIA_Exemptions": {"label": "FOIA Exemptions", "arrayId": "172", "widget": "text", "category": "Letter"}, "BM_Hospital_Records_FOIA": {"label": "Hospital Records FOIA", "arrayId": "173", "widget": "multiline", "category": "Letter"}, "BM_AppealWithdrawnLang": {"label": "Appeal Withdrawn Lang", "arrayId": "174", "widget": "text", "category": "Letter"}, "BM_AppealWithdrawalDate": {"label": "Appeal Withdrawal Date", "arrayId": "175", "widget": "date", "category": "Dates", "validator": "date"}, "BM_AppealEnclosure": {"label": "Appeal Enclosure", "arrayId": "176", "widget": "multiline", "category": "Letter"}, "BM_FtrRsvp": {"label": "Ftr Rsvp", "arrayId": "177", "widget": "text", "category": "Letter"}, "BM_FrlAgncyRfrPrgrph": {"label": "Frl Agncy Rfr Prgrph", "arrayId": "178", "widget": "text", "category": "Letter"}, "BM_TbiExmRqRsn1": {"label": "Tbi Exm Rq Rsn1", "arrayId": "179", "widget": "text", "category": "Letter"}, "BM_TbiExmRqRsn2": {"label": "Tbi Exm Rq Rsn2", "arrayId": "180", "widget": "text", "category": "Letter"}, "BM_DateEmployed": {"label": "Date Employed", "arrayId": "181", "widget": "date", "category": "Dates", "validator": "date"}, "BM_PendDevRts": {"label": "Pend Dev Rts", "arrayId": "182", "widget": "text", "category": "Letter"}, "BM_ExmPndRts": {"label": "Exm Pnd Rts", "arrayId": "183", "widget": "text", "category": "Letter"}, "BM_LstClmDoc": {"label": "Lst Clm Doc", "arrayId": "184", "widget": "text", "category": "Letter"}, "BM_RpndCnts1": {"label": "Rpnd Cnts1", "arrayId": "185", "widget": "text", "category": "Letter"}, "BM_RpndCnts2": {"label": "Rpnd Cnts2", "arrayId": "186", "widget": "text", "category": "Letter"}, "BM_RpndDcsnDate": {"label": "Rpnd Dcsn Date", "arrayId": "187", "widget": "date", "category": "Dates", "validator": "date"}, "BM_Drill_Days": {"label": "Drill Days", "arrayId": "188", "widget": "text", "category": "Letter"}, "BM_Fiscal_Years": {"label": "Fiscal Years", "arrayId": "189", "widget": "number", "category": "Letter"}, "BM_Num_Fiscal": {"label": "Num Fiscal", "arrayId": "190", "widget": "number", "category": "Letter"}, "BM_Overpayment": {"label": "Overpayment", "arrayId": "191", "widget": "text", "category": "Letter"}, "BM_Overpayment_Para": {"label": "Overpayment Para", "arrayId": "192", "widget": "multiline", "category": "Letter"}, "BM_Fiscal_Years2": {"label": "Fiscal Years2", "arrayId": "193", "widget": "number", "category": "Letter"}, "BM_Att_8951": {"label": "Att 8951", "arrayId": "194", "widget": "text", "category": "Letter"}, "BM_ForeignNumber": {"label": "Foreign Number", "arrayId": "195", "widget": "filenumber", "category": "Letter", "validator": "filenumber"}, "BM_2680ReceiptDate": {"label": "2680 Receipt Date", "arrayId": "196", "widget": "date", "category": "Dates", "validator": "date"}, "BM_NoSigRecords": {"label": "No Sig Records", "arrayId": "197", "widget": "multiline", "category": "Letter"}, "BM_PrvcyNoRecordsRef": {"label": "Prvcy No Records Ref", "arrayId": "198", "widget": "multiline", "category": "Letter"}, "BM_DepenMissingInfo": {"label": "Depen Missing Info", "arrayId": "199", "widget": "fragment", "category": "Letter"}, "BM_SsaRecordsInCFile": {"label": "SSA Records In C File", "arrayId": "200", "widget": "multiline", "category": "Veteran"}, "BM_CmptThirdPartyAddress": {"label": "Cmpt Third Party Address", "arrayId": "201", "widget": "multiline", "category": "Addressee"}, "BM_NoPiiInReply": {"label": "No Pii In Reply", "arrayId": "202", "widget": "text", "category": "Letter"}, "BM_7332Form1": {"label": "7332 Form1", "arrayId": "203", "widget": "text", "category": "Letter"}, "BM_7332Form2": {"label": "7332 Form2", "arrayId": "204", "widget": "text", "category": "Letter"}, "BM_DvaPos": {"label": "Dva Pos", "arrayId": "205", "widget": "text", "category": "Letter"}, "BM_ConditionalDischarge": {"label": "Conditional Discharge", "arrayId": "206", "widget": "text", "category": "Letter"}, "BM_Ch17Para": {"label": "Ch17 Para", "arrayId": "207", "widget": "multiline", "category": "Letter"}, "BM_AdmnDcsnGnrTxt": {"label": "Admn Dcsn Gnr Txt", "arrayId": "208", "widget": "text", "category": "Letter"}, "BM_AdmnEvdnc": {"label": "Admn Evdnc", "arrayId": "209", "widget": "text", "category": "Letter"}, "BM_FoiaNumber1": {"label": "Foia Number1", "arrayId": "210", "widget": "number", "category": "Letter"}, "BM_FoiaNumber2": {"label": "Foia Number2", "arrayId": "211", "widget": "number", "category": "Letter"}, "BM_DateRequest2": {"label": "Date Of Request2", "arrayId": "212", "widget": "date", "category": "Dates", "validator": "date"}, "BM_FoiaAttorneyName": {"label": "Foia Attorney Name", "arrayId": "213", "widget": "text", "category": "Addressee"}, "BM_AewEntitlement": {"label": "Aew Entitlement", "arrayId": "214", "widget": "text", "category": "Letter"}, "BM_AewEvidence": {"label": "Aew Evidence", "arrayId": "215", "widget": "text", "category": "Letter"}, "BM_AewSource": {"label": "Aew Source", "arrayId": "216", "widget": "text", "category": "Letter"}, "BM_AewEnclosures": {"label": "Aew Enclosures", "arrayId": "217", "widget": "multiline", "category": "Letter"}, "BM_ItfClmRcvdRjctn": {"label": "Itf Clm Rcvd Rjctn", "arrayId": "218", "widget": "text", "category": "Letter"}, "BM_ItfClmRcvdVsoTxt": {"label": "Itf Clm Rcvd Vso Txt", "arrayId": "219", "widget": "text", "category": "Letter"}, "BM_DrcExclusions": {"label": "Drc Exclusions", "arrayId": "220", "widget": "multiline", "category": "Letter"}, "BM_CngrsInqDt": {"label": "Cngrs Inq Dt", "arrayId": "221", "widget": "date", "category": "Addressee", "validator": "date"}, "BM_CngrsInqAddrss": {"label": "Cngrs Inq Addrss", "arrayId": "222", "widget": "text", "category": "Addressee"}, "BM_CngrsInqSal": {"label": "Cngrs Inq Sal", "arrayId": "223", "widget": "text", "category": "Addressee"}, "BM_FA_Rcpt_Dt": {"label": "FA Rcpt Dt", "arrayId": "224", "widget": "date", "category": "Dates", "validator": "date"}, "BM_ItfCancellationRsn": {"label": "Itf Cancellation Rsn", "arrayId": "225", "widget": "text", "category": "Letter"}, "BM_BDDAcInitClmDt": {"label": "BDD Ac Init Clm Dt", "arrayId": "226", "widget": "date", "category": "Dates", "validator": "date"}, "BM_BDDAddClmDt": {"label": "BDD Add Clm Dt", "arrayId": "227", "widget": "date", "category": "Dates", "validator": "date"}, "BM_BDDAddCntnt": {"label": "BDD Add Cntnt", "arrayId": "228", "widget": "text", "category": "Letter"}, "BM_BDDGnClmDt": {"label": "BDD Gn Clm Dt", "arrayId": "229", "widget": "date", "category": "Dates", "validator": "date"}, "BM_BDDExclLst": {"label": "BDD Excl Lst", "arrayId": "230", "widget": "text", "category": "Letter"}, "BM_BDD90ClmDt": {"label": "BDD 90 Clm Dt", "arrayId": "231", "widget": "date", "category": "Dates", "validator": "date"}, "BM_RmpDtRcpt": {"label": "Rmp Dt Rcpt", "arrayId": "232", "widget": "text", "category": "Letter"}, "BM_RmpCntnts": {"label": "Rmp Cntnts", "arrayId": "233", "widget": "text", "category": "Letter"}, "BM_RmpAplLn": {"label": "Rmp Apl Ln", "arrayId": "234", "widget": "text", "category": "Letter"}, "BM_FA_Sgn_Dt": {"label": "FA Sgn Dt", "arrayId": "235", "widget": "date", "category": "Dates", "validator": "date"}, "BM_Rmp_Excl_Rsn": {"label": "Rmp Excl Rsn", "arrayId": "236", "widget": "text", "category": "Letter"}, "BM_POA_Nm1": {"label": "POA Nm1", "arrayId": "237", "widget": "text", "category": "Addressee"}, "BM_POA_Nm2": {"label": "POA Nm2", "arrayId": "238", "widget": "text", "category": "Addressee"}, "BM_POA_Nm3": {"label": "POA Nm3", "arrayId": "239", "widget": "text", "category": "Addressee"}, "BM_POA_Nm4": {"label": "POA Nm4", "arrayId": "240", "widget": "text", "category": "Addressee"}, "BM_Drc_Exm_Cntrctr": {"label": "Drc Exm Cntrctr", "arrayId": "241", "widget": "text", "category": "Letter"}, "BM_BDDRsbmtExcl": {"label": "BDD Rsbmt Excl", "arrayId": "242", "widget": "text", "category": "Letter"}, "BM_BDDRsbmtDt": {"label": "BDD Rsbmt Dt", "arrayId": "243", "widget": "date", "category": "Dates", "validator": "date"}, "BM_RmpRflRjctnLtr": {"label": "Rmp Rfl Rjctn Ltr", "arrayId": "244", "widget": "text", "category": "Letter"}, "BM_RmpRflCntnts": {"label": "Rmp Rfl Cntnts", "arrayId": "245", "widget": "text", "category": "Letter"}, "BM_7332Paragraph": {"label": "7332 Paragraph", "arrayId": "246", "widget": "multiline", "category": "Letter"}, "BM_105345Enclsr": {"label": "105345 Enclsr", "arrayId": "247", "widget": "text", "category": "Letter"}, "BM_RfaCmpDsbs": {"label": "RFA Comp Disb", "arrayId": "248", "widget": "text", "category": "Letter"}, "BM_RmpOrStnd": {"label": "Rmp Or Stnd", "arrayId": "249", "widget": "text", "category": "Letter"}, "BM_Mst_4142": {"label": "Mst 4142", "arrayId": "250", "widget": "text", "category": "Letter"}, "BM_Mst_4142_Enc": {"label": "Mst 4142 Enc", "arrayId": "251", "widget": "text", "category": "Letter"}, "BM_DoDAddress": {"label": "DoD Address", "arrayId": "252", "widget": "multiline", "category": "Addressee"}, "BM_IncmpltAppMissInfo": {"label": "Incmplt App Miss Info", "arrayId": "253", "widget": "text", "category": "Letter"}, "BM_FncMissInfo": {"label": "Fnc Miss Info", "arrayId": "254", "widget": "text", "category": "Letter"}, "BM_RmpIncrctElctnRsn": {"label": "Rmp Incrct Elctn Rsn", "arrayId": "255", "widget": "text", "category": "Letter"}, "BM_NoOgcAtrnNm": {"label": "No Ogc Atrn Nm", "arrayId": "256", "widget": "text", "category": "Letter"}, "BM_RmpLgcyRqDt": {"label": "Rmp Lgcy Rq Dt", "arrayId": "257", "widget": "date", "category": "Dates", "validator": "date"}, "BM_RmpAcpDt": {"label": "Rmp Acp Dt", "arrayId": "258", "widget": "date", "category": "Dates", "validator": "date"}, "BM_IncrEstClmDt": {"label": "Incr Est Clm Dt", "arrayId": "259", "widget": "date", "category": "Dates", "validator": "date"}, "BM_IncEstClmIss": {"label": "Inc Est Clm Iss", "arrayId": "260", "widget": "text", "category": "Letter"}, "BM_IncEstBenePara": {"label": "Inc Est Bene Para", "arrayId": "261", "widget": "multiline", "category": "Letter"}, "BM_IncAdjClmDt": {"label": "Inc Adj Clm Dt", "arrayId": "262", "widget": "date", "category": "Dates", "validator": "date"}, "BM_IncAdjIss": {"label": "Inc Adj Iss", "arrayId": "263", "widget": "text", "category": "Letter"}, "BM_IncAdjNotDt": {"label": "Inc Adj Not Dt", "arrayId": "264", "widget": "date", "category": "Dates", "validator": "date"}, "BM_PrTxYr": {"label": "Pr Tx Yr", "arrayId": "265", "widget": "text", "category": "Letter"}, "BM_IuElgCdd": {"label": "Iu Elg Cdd", "arrayId": "266", "widget": "text", "category": "Letter"}, "BM_ErndWgYr": {"label": "Ernd Wg Yr", "arrayId": "267", "widget": "text", "category": "Letter"}, "BM_FncSuspDys": {"label": "Fnc Susp Dys", "arrayId": "268", "widget": "text", "category": "Letter"}, "BM_RO_Name": {"label": "Regional Office Name", "arrayId": "269", "widget": "text", "category": "Letter"}, "BM_EstimatedPercentage": {"label": "Estimated Percentage", "arrayId": "270", "widget": "number", "category": "Letter"}, "BM_EstimatedBenefit": {"label": "Estimated Benefit", "arrayId": "271", "widget": "text", "category": "Letter"}, "BM_ReceiptDate": {"label": "Receipt Date", "arrayId": "272", "widget": "date", "category": "Dates", "validator": "date"}, "BM_Age18Intro": {"label": "Age18IntroParagraph", "arrayId": "273", "widget": "multiline", "category": "Letter"}, "BM_ClaimantName": {"label": "Claimant Name", "arrayId": "274", "widget": "text", "category": "Veteran"}, "BM_ApptAdditionalInfo": {"label": "Additional Information", "arrayId": "275", "widget": "text", "category": "Letter"}, "BM_ProposedAction": {"label": "Proposed Action", "arrayId": "276", "widget": "multiline", "category": "Letter"}, "BM_Enclosures": {"label": "Additional Enclosures", "arrayId": "277", "widget": "multiline", "category": "Letter"}, "BM_CurrentActions": {"label": "Current Actions", "arrayId": "278", "widget": "multiline", "category": "Letter"}, "BM_AppealExiprationDate": {"label": "Appeal Expiration Date", "arrayId": "279", "widget": "date", "category": "Dates", "validator": "date"}, "BM_ReviewForm": {"label": "Review Form", "arrayId": "280", "widget": "text", "category": "Letter"}, "BM_HLRorSupp": {"label": "HLR/Supplemental", "arrayId": "281", "widget": "text", "category": "Letter"}, "BM_HLRorSupp2": {"label": "HLR/Supplemental", "arrayId": "282", "widget": "text", "category": "Letter"}, "BM_HLRorSupp3": {"label": "HLR/Supplemental", "arrayId": "283", "widget": "text", "category": "Letter"}, "BM_HLRorSupp4": {"label": "HLR/Supplemental", "arrayId": "284", "widget": "text", "category": "Letter"}, "BM_HLRorSupp5": {"label": "HLR/Supplemental", "arrayId": "285", "widget": "text", "category": "Letter"}, "BM_HLRorSupp6": {"label": "HLR/Supplemental", "arrayId": "286", "widget": "text", "category": "Letter"}, "BM_HLRorSupp7": {"label": "HLR/Supplemental", "arrayId": "287", "widget": "text", "category": "Letter"}, "BM_HLRorSupp8": {"label": "HLR/Supplemental", "arrayId": "288", "widget": "text", "category": "Letter"}, "BM_HLRorSupp9": {"label": "HLR/Supplemental", "arrayId": "289", "widget": "text", "category": "Letter"}, "BM_Institution1": {"label": "Facility Name", "arrayId": "290", "widget": "text", "category": "Addressee"}, "BM_Institution2": {"label": "Facility Name", "arrayId": "291", "widget": "text", "category": "Addressee"}, "BM_IncarcDate": {"label": "Incarceration Date", "arrayId": "292", "widget": "date", "category": "Veteran", "validator": "date"}, "BM_PayTable": {"label": "Pay Table", "arrayId": "293", "widget": "number", "category": "Letter"}, "BM_Unconfirmed": {"label": "Unverified Incarceration", "arrayId": "294", "widget": "text", "category": "Letter"}, "BM_EarlierEffectiveDate": {"label": "Earlier Effective Date", "arrayId": "295", "widget": "date", "category": "Dates", "validator": "date"}, "BM_Proposal2": {"label": "Proposal", "arrayId": "296", "widget": "text", "category": "Letter"}, "BM_AdminDecisionDate": {"label": "Admin Decision Date", "arrayId": "297", "widget": "date", "category": "Dates", "validator": "date"}, "BM_RO_Name2": {"label": "Regional Office Name", "arrayId": "298", "widget": "text", "category": "Letter"}, "BM_Form_Name": {"label": "Form Name", "arrayId": "299", "widget": "text", "category": "Letter"}, "BM_ContentionsClaimOnAppeal2": {"label": "Contentions on Review", "arrayId": "300", "widget": "multiline", "category": "Letter"}, "BM_HLRFreeText": {"label": "HLR FreeText", "arrayId": "301", "widget": "multiline", "category": "Letter"}, "BM_ApportionmentIntro": {"label": "Apportionment Intro", "arrayId": "302", "widget": "multiline", "category": "Addressee"}, "BM_ApptAddDev": {"label": "Additional Development", "arrayId": "303", "widget": "text", "category": "Letter"}, "BM_ApportionmentNeed": {"label": "Apportionment Need Intro", "arrayId": "304", "widget": "text", "category": "Addressee"}, "BM_ApportionmentBullets": {"label": "Apportionment Development Bullets", "arrayId": "305", "widget": "multiline", "category": "Addressee"}, "BM_ReportLocation": {"label": "Report Location", "arrayId": "306", "widget": "text", "category": "Letter"}, "PM_PreserveEntitlement": {"label": "Preserve Entitlement", "arrayId": "307", "widget": "text", "category": "Letter"}, "BM_AMAOptInIneligible": {"label": "Opt In AMA Ineligible", "arrayId": "308", "widget": "text", "category": "Letter"}, "BM_DependentStatus": {"label": "Dependent Status", "arrayId": "309", "widget": "multiline", "category": "Letter"}, "BM_686Solicitation": {"label": "686 Solicitation", "arrayId": "310", "widget": "text", "category": "Letter"}, "BM_IncarceratedSubject": {"label": "Incarcerated Subject", "arrayId": "311", "widget": "text", "category": "Veteran"}, "BM_IncarcLaw": {"label": "Law Number", "arrayId": "312", "widget": "text", "category": "Veteran"}, "BM_IncarcBenefit": {"label": "Benefit Type", "arrayId": "313", "widget": "text", "category": "Veteran"}, "BM_IncarcBenefit2": {"label": "Benefit Type", "arrayId": "314", "widget": "text", "category": "Veteran"}, "BM_IncarcAdjust": {"label": "Adjustment Type", "arrayId": "315", "widget": "text", "category": "Veteran"}, "BM_IncarcApportionment": {"label": "Incarceration Apportionment Solicitation", "arrayId": "316", "widget": "text", "category": "Veteran"}, "BM_IncarcOffense": {"label": "Offense Type", "arrayId": "317", "widget": "text", "category": "Veteran"}, "BM_WarrantAgency": {"label": "Warrant Agency", "arrayId": "318", "widget": "text", "category": "Addressee"}, "BM_WarrantDate": {"label": "Warrant Date", "arrayId": "319", "widget": "date", "category": "Dates", "validator": "date"}, "BM_WarrantDate2": {"label": "Warrant Date2", "arrayId": "320", "widget": "date", "category": "Dates", "validator": "date"}, "BM_WarrantNumber": {"label": "Warrant Number", "arrayId": "321", "widget": "number", "category": "Letter"}, "BM_WarrantOffenseCode": {"label": "Warrant OffenseCode", "arrayId": "322", "widget": "text", "category": "Letter"}, "BM_WarrantPhoneNumber": {"label": "Agency Phone Number", "arrayId": "323", "widget": "number", "category": "Letter"}, "BM_FFCCReason": {"label": "Fugitive Felon C&C Reason", "arrayId": "324", "widget": "multiline", "category": "Letter"}, "BM_IncarcClothingAllowance": {"label": "Clothing Allowance", "arrayId": "325", "widget": "text", "category": "Veteran"}, "BM_RFA_AMAIssues": {"label": "RFA AMA Issues", "arrayId": "326", "widget": "text", "category": "Letter"}, "BM_GrossEntText": {"label": "GrossEntText", "arrayId": "327", "widget": "multiline", "category": "Letter"}};
+
+  // ---- Pure-JS raw DEFLATE (RFC 1951), ported from zlib's puff.c ----
+  // This is the one capability cod-wizard lacks: it only WRITES STORE-method
+  // zips, never reads a Word-compressed one.
+  const LBASE = [3,4,5,6,7,8,9,10,11,13,15,17,19,23,27,31,35,43,51,59,67,83,99,115,131,163,195,227,258];
+  const LEXT  = [0,0,0,0,0,0,0,0,1,1,1,1,2,2,2,2,3,3,3,3,4,4,4,4,5,5,5,5,0];
+  const DBASE = [1,2,3,4,5,7,9,13,17,25,33,49,65,97,129,193,257,385,513,769,1025,1537,2049,3073,4097,6145,8193,12289,16385,24577];
+  const DEXT  = [0,0,0,0,1,1,2,2,3,3,4,4,5,5,6,6,7,7,8,8,9,9,10,10,11,11,12,12,13,13];
+  const ORDER = [16,17,18,0,8,7,9,6,10,5,11,4,12,3,13,2,14,1,15];
+  const MAXBITS = 15;
+  let FIXED_L = null, FIXED_D = null;
+
+  function construct(lengths, n) {
+    const count = new Array(MAXBITS + 1).fill(0);
+    for (let s = 0; s < n; s++) count[lengths[s]]++;
+    count[0] = 0;
+    const offs = new Array(MAXBITS + 1).fill(0);
+    for (let len = 1; len < MAXBITS; len++) offs[len + 1] = offs[len] + count[len];
+    const symbol = new Array(n).fill(0);
+    for (let s = 0; s < n; s++) if (lengths[s] !== 0) symbol[offs[lengths[s]]++] = s;
+    return { count, symbol };
+  }
+
+  function inflateRaw(input) {
+    let incnt = 0, bitbuf = 0, bitcnt = 0;
+    const out = [];
+
+    function bits(need) {
+      let val = bitbuf;
+      while (bitcnt < need) {
+        if (incnt >= input.length) throw new Error("inflate: ran out of input");
+        val |= input[incnt++] << bitcnt;
+        bitcnt += 8;
+      }
+      bitbuf = val >>> need;
+      bitcnt -= need;
+      return val & ((1 << need) - 1);
+    }
+
+    function decode(h) {
+      let code = 0, first = 0, index = 0;
+      for (let len = 1; len <= MAXBITS; len++) {
+        code |= bits(1);
+        const count = h.count[len];
+        if (code - count < first) return h.symbol[index + (code - first)];
+        index += count; first += count; first <<= 1; code <<= 1;
+      }
+      throw new Error("inflate: invalid Huffman code");
+    }
+
+    function codes(lencode, distcode) {
+      let sym;
+      do {
+        sym = decode(lencode);
+        if (sym < 256) {
+          out.push(sym);
+        } else if (sym > 256) {
+          sym -= 257;
+          if (sym >= 29) throw new Error("inflate: invalid length symbol");
+          const len = LBASE[sym] + bits(LEXT[sym]);
+          const dsym = decode(distcode);
+          if (dsym >= 30) throw new Error("inflate: invalid distance symbol");
+          const dist = DBASE[dsym] + bits(DEXT[dsym]);
+          let from = out.length - dist;
+          if (from < 0) throw new Error("inflate: distance too far back");
+          for (let i = 0; i < len; i++) out.push(out[from++]);
+        }
+      } while (sym !== 256);
+    }
+
+    function stored() {
+      bitbuf = 0; bitcnt = 0;
+      if (incnt + 4 > input.length) throw new Error("inflate: bad stored header");
+      const len = input[incnt] | (input[incnt + 1] << 8);
+      incnt += 4; // skip LEN + NLEN
+      if (incnt + len > input.length) throw new Error("inflate: bad stored length");
+      for (let i = 0; i < len; i++) out.push(input[incnt++]);
+    }
+
+    function fixed() {
+      if (!FIXED_L) {
+        const l = new Array(288);
+        for (let i = 0; i < 144; i++) l[i] = 8;
+        for (let i = 144; i < 256; i++) l[i] = 9;
+        for (let i = 256; i < 280; i++) l[i] = 7;
+        for (let i = 280; i < 288; i++) l[i] = 8;
+        FIXED_L = construct(l, 288);
+        FIXED_D = construct(new Array(30).fill(5), 30);
+      }
+      codes(FIXED_L, FIXED_D);
+    }
+
+    function dynamic() {
+      const hlit = bits(5) + 257;
+      const hdist = bits(5) + 1;
+      const hclen = bits(4) + 4;
+      const clLengths = new Array(19).fill(0);
+      for (let i = 0; i < hclen; i++) clLengths[ORDER[i]] = bits(3);
+      const clCode = construct(clLengths, 19);
+      const lengths = new Array(hlit + hdist).fill(0);
+      let idx = 0;
+      while (idx < hlit + hdist) {
+        const sym = decode(clCode);
+        if (sym < 16) {
+          lengths[idx++] = sym;
+        } else {
+          let repVal = 0, repCnt = 0;
+          if (sym === 16) {
+            if (idx === 0) throw new Error("inflate: repeat with no previous length");
+            repVal = lengths[idx - 1]; repCnt = 3 + bits(2);
+          } else if (sym === 17) {
+            repCnt = 3 + bits(3);
+          } else {
+            repCnt = 11 + bits(7);
+          }
+          if (idx + repCnt > hlit + hdist) throw new Error("inflate: too many lengths");
+          while (repCnt--) lengths[idx++] = repVal;
+        }
+      }
+      const lencode = construct(lengths.slice(0, hlit), hlit);
+      const distcode = construct(lengths.slice(hlit), hdist);
+      codes(lencode, distcode);
+    }
+
+    let last;
+    do {
+      last = bits(1);
+      const type = bits(2);
+      if (type === 0) stored();
+      else if (type === 1) fixed();
+      else if (type === 2) dynamic();
+      else throw new Error("inflate: reserved block type");
+    } while (!last);
+
+    return Uint8Array.from(out);
+  }
+
+  // ---- Minimal ZIP reader (central directory; STORE + DEFLATE) ----
+  function readZip(bytes) {
+    const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const u16 = (o) => dv.getUint16(o, true);
+    const u32 = (o) => dv.getUint32(o, true);
+    const dec = new TextDecoder("utf-8");
+
+    let eocd = -1;
+    const minStart = Math.max(0, bytes.length - 22 - 65536);
+    for (let i = bytes.length - 22; i >= minStart; i--) {
+      if (u32(i) === 0x06054b50) { eocd = i; break; }
+    }
+    if (eocd < 0) throw new Error("Not a zip/docx: end-of-central-directory not found");
+
+    const count = u16(eocd + 10);
+    let p = u32(eocd + 16);
+    const entries = [];
+    for (let n = 0; n < count; n++) {
+      if (u32(p) !== 0x02014b50) throw new Error("Corrupt central directory at " + p);
+      const method = u16(p + 10);
+      const compSize = u32(p + 20);
+      const uncompSize = u32(p + 24);
+      const nameLen = u16(p + 28);
+      const extraLen = u16(p + 30);
+      const commentLen = u16(p + 32);
+      const lho = u32(p + 42);
+      const name = dec.decode(bytes.subarray(p + 46, p + 46 + nameLen));
+      if (u32(lho) !== 0x04034b50) throw new Error("Corrupt local header for " + name);
+      const dataStart = lho + 30 + u16(lho + 26) + u16(lho + 28);
+      const compressed = bytes.subarray(dataStart, dataStart + compSize);
+      let data;
+      if (method === 0) data = compressed.slice();
+      else if (method === 8) data = inflateRaw(compressed);
+      else throw new Error("Unsupported compression method " + method + " in " + name);
+      entries.push({ name, method, compressed, data, uncompSize });
+      p += 46 + nameLen + extraLen + commentLen;
+    }
+    return entries;
+  }
+
+  // ---- OOXML helpers ----
+  function wordXmlParts(entries) {
+    const dec = new TextDecoder("utf-8");
+    const parts = {};
+    for (const e of entries) {
+      if (/^word\/(document|header\d*|footer\d*)\.xml$/.test(e.name)) {
+        parts[e.name] = dec.decode(e.data);
+      }
+    }
+    return parts;
+  }
+
+  function findBookmarks(parts) {
+    const re = /<w:bookmarkStart\b[^>]*\bw:name="([^"]*)"[^>]*>/g;
+    const found = [];
+    for (const part in parts) {
+      let m;
+      while ((m = re.exec(parts[part])) !== null) {
+        found.push({ name: m[1], part: part.replace(/^word\//, "") });
+      }
+    }
+    return found;
+  }
+
+  // ---- Heuristic widget guess (placeholder for the curated column) ----
+  function guessWidget(name) {
+    if (/Date|_Dt\b|Dt$|Today|EOD|RAD|DOB|Year/i.test(name)) return "date";
+    if (/Salutation|Prefix/i.test(name)) return "salutation";
+    if (/Branch|MilPO/i.test(name)) return "branch";
+    if (/\bState\b|Postal/i.test(name)) return "state";
+    if (/SSN|File|Number|Amount|Percent|Days|Phone|Num/i.test(name)) return "number/masked";
+    if (/Address|Header|Para|Paragraph|Intro|Body|Reason|Text|Notification|Bullets|List|Description|Language|Lang/i.test(name)) return "multiline";
+    return "text";
+  }
+
+  // ===================================================================
+  //  WRITE-BACK  — fill bookmark values and re-emit a valid .docx.
+  //  We never DEFLATE on write: a STORE-method zip (uncompressed) is a
+  //  valid OOXML package that Word opens fine, so we reuse cod-wizard's
+  //  proven buildZip/crc32 and skip needing a compressor.
+  // ===================================================================
+  const CRC_TABLE = (() => {
+    const t = new Uint32Array(256);
+    for (let n = 0; n < 256; n++) {
+      let c = n;
+      for (let k = 0; k < 8; k++) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+      t[n] = c >>> 0;
+    }
+    return t;
+  })();
+  function crc32(bytes) {
+    let c = 0xFFFFFFFF;
+    for (let i = 0; i < bytes.length; i++) c = CRC_TABLE[(c ^ bytes[i]) & 0xFF] ^ (c >>> 8);
+    return (c ^ 0xFFFFFFFF) >>> 0;
+  }
+  function utf8(s) { return new TextEncoder().encode(s); }
+
+  // STORE-method zip writer. entries: [[name, Uint8Array], ...] -> Uint8Array.
+  // Byte-layout matches cod-wizard.html's buildZip (known-good on GFE).
+  function buildZip(entries) {
+    const local = [], central = [];
+    let offset = 0;
+    for (const [path, data] of entries) {
+      const nameBytes = utf8(path);
+      const crc = crc32(data), size = data.length;
+      const lh = new Uint8Array(30 + nameBytes.length);
+      const dv = new DataView(lh.buffer);
+      dv.setUint32(0, 0x04034b50, true); dv.setUint16(4, 20, true);
+      dv.setUint16(8, 0, true);                 // method 0 = STORE
+      dv.setUint16(12, 0x21, true);             // dummy date
+      dv.setUint32(14, crc, true);
+      dv.setUint32(18, size, true); dv.setUint32(22, size, true);
+      dv.setUint16(26, nameBytes.length, true);
+      lh.set(nameBytes, 30);
+      local.push(lh, data);
+      const cd = new Uint8Array(46 + nameBytes.length);
+      const cv = new DataView(cd.buffer);
+      cv.setUint32(0, 0x02014b50, true); cv.setUint16(4, 20, true); cv.setUint16(6, 20, true);
+      cv.setUint16(12, 0x21, true);
+      cv.setUint32(16, crc, true);
+      cv.setUint32(20, size, true); cv.setUint32(24, size, true);
+      cv.setUint16(28, nameBytes.length, true);
+      cv.setUint32(42, offset, true);
+      cd.set(nameBytes, 46);
+      central.push(cd);
+      offset += lh.length + data.length;
+    }
+    const cdSize = central.reduce((a, c) => a + c.length, 0);
+    const eocd = new Uint8Array(22);
+    const ev = new DataView(eocd.buffer);
+    ev.setUint32(0, 0x06054b50, true);
+    ev.setUint16(8, entries.length, true); ev.setUint16(10, entries.length, true);
+    ev.setUint32(12, cdSize, true); ev.setUint32(16, offset, true);
+    const chunks = [...local, ...central, eocd];
+    const total = chunks.reduce((a, c) => a + c.length, 0);
+    const outBytes = new Uint8Array(total);
+    let pos = 0;
+    for (const c of chunks) { outBytes.set(c, pos); pos += c.length; }
+    return outBytes;
+  }
+
+  // Escape a string for use as XML element text (not attributes).
+  function escapeXmlText(s) {
+    return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  }
+
+  // Build a single run carrying `value`. Newlines become <w:br/>; rPr (run
+  // properties cloned from the existing bookmark content) preserves formatting.
+  function buildRun(value, rPr) {
+    const text = String(value).split("\n").map((line, i) =>
+      (i > 0 ? "<w:br/>" : "") + `<w:t xml:space="preserve">${escapeXmlText(line)}</w:t>`
+    ).join("");
+    return `<w:r>${rPr || ""}${text}</w:r>`;
+  }
+
+  function attr(tag, name) {
+    const m = new RegExp("\\b" + name.replace(":", "\\:") + '="([^"]*)"').exec(tag);
+    return m ? m[1] : null;
+  }
+  function findBookmarkStartTag(xml, name) {
+    const re = /<w:bookmarkStart\b[^>]*>/g;
+    let m;
+    while ((m = re.exec(xml)) !== null) {
+      if (attr(m[0], "w:name") === name) {
+        return { id: attr(m[0], "w:id"), tagStart: m.index, tagEnd: m.index + m[0].length };
+      }
+    }
+    return null;
+  }
+  function findBookmarkEndTag(xml, id, from) {
+    const re = /<w:bookmarkEnd\b[^>]*>/g;
+    re.lastIndex = from || 0;
+    let m;
+    while ((m = re.exec(xml)) !== null) {
+      if (attr(m[0], "w:id") === id) return { tagStart: m.index, tagEnd: m.index + m[0].length };
+    }
+    return null;
+  }
+
+  // Replace the content of one bookmark with `value`. Returns {xml, changed, mode}.
+  // The bookmarkStart/End markers are LEFT IN PLACE so the document stays
+  // re-fillable and nothing outside the span is touched.
+  function setBookmarkValue(xml, name, value) {
+    const start = findBookmarkStartTag(xml, name);
+    if (!start || start.id == null) return { xml, changed: false, reason: "start not found" };
+    const end = findBookmarkEndTag(xml, start.id, start.tagEnd);
+    if (!end) return { xml, changed: false, reason: "matching end not found" };
+    const span = xml.slice(start.tagEnd, end.tagStart);
+    const isBlock = /<\/w:p>|<w:p[ >]|<w:tbl[ >]|<w:tc[ >]/.test(span);
+    let newSpan, mode;
+    if (!isBlock) {
+      // Common case: bookmark sits inside one paragraph. Replace its runs with
+      // a single run, cloning the first rPr so formatting carries over.
+      const rpr = /<w:rPr>[\s\S]*?<\/w:rPr>/.exec(span);
+      newSpan = buildRun(value, rpr ? rpr[0] : "");
+      mode = "inline";
+    } else {
+      // Block bookmark (spans paragraphs/tables): only touch text, never
+      // structure — write the value into the first <w:t>, blank the rest.
+      let first = true;
+      newSpan = span.replace(/(<w:t\b[^>]*>)([\s\S]*?)(<\/w:t>)/g, (_m, open, _inner, close) => {
+        const o = /xml:space=/.test(open) ? open : open.replace(/>$/, ' xml:space="preserve">');
+        return o + (first ? (first = false, escapeXmlText(String(value).replace(/\n/g, " "))) : "") + close;
+      });
+      mode = "block";
+    }
+    return { xml: xml.slice(0, start.tagEnd) + newSpan + xml.slice(end.tagStart), changed: true, mode };
+  }
+
+  // Current text inside a bookmark (for prefilling the form).
+  function getBookmarkText(xml, name) {
+    const start = findBookmarkStartTag(xml, name);
+    if (!start || start.id == null) return "";
+    const end = findBookmarkEndTag(xml, start.id, start.tagEnd);
+    if (!end) return "";
+    const span = xml.slice(start.tagEnd, end.tagStart);
+    const t = span.match(/<w:t\b[^>]*>([\s\S]*?)<\/w:t>/g) || [];
+    return t.map(x => x.replace(/<[^>]*>/g, "")).join("")
+            .replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+  }
+
+  // Blank every top-level bookmark's inner span with a sentinel. Two docs that
+  // are equal after this differ ONLY inside bookmark spans — the integrity
+  // guarantee the round-trip test asserts.
+  function blankBookmarkSpans(xml) {
+    const spans = [];
+    const re = /<w:bookmarkStart\b[^>]*>/g;
+    let m;
+    while ((m = re.exec(xml)) !== null) {
+      const id = attr(m[0], "w:id");
+      if (id == null) continue;
+      const end = findBookmarkEndTag(xml, id, m.index + m[0].length);
+      if (end) spans.push({ s: m.index + m[0].length, e: end.tagStart });
+    }
+    spans.sort((a, b) => a.s - b.s);
+    let out = "", pos = 0, lastEnd = -1;
+    for (const sp of spans) {
+      if (sp.s < lastEnd) continue;          // skip nested/overlapping
+      out += xml.slice(pos, sp.s) + "";
+      pos = sp.e; lastEnd = sp.e;
+    }
+    return out + xml.slice(pos);
+  }
+
+  // Fill a docx: original bytes + {name: value} -> {bytes, report}.
+  // Real Word parts start with a UTF-8 BOM; we decode with ignoreBOM so the
+  // BOM survives in the string and re-encoding is byte-faithful. Parts we don't
+  // actually edit are passed through as the ORIGINAL bytes — never re-encoded —
+  // so nothing but the filled spans can possibly change.
+  function fillDocx(originalBytes, values) {
+    const entries = readZip(originalBytes);
+    const dec = new TextDecoder("utf-8", { ignoreBOM: true });
+    const partText = {}, changed = {};
+    for (const e of entries) {
+      if (/^word\/(document|header\d*|footer\d*)\.xml$/.test(e.name)) partText[e.name] = dec.decode(e.data);
+    }
+    const report = [];
+    for (const name of Object.keys(values)) {
+      let placed = false;
+      for (const part in partText) {
+        if (partText[part].includes('w:name="' + name + '"')) {
+          const r = setBookmarkValue(partText[part], name, values[name]);
+          if (r.changed) { partText[part] = r.xml; changed[part] = true; }
+          report.push({ name, part: part.replace(/^word\//, ""), changed: r.changed, mode: r.mode, reason: r.reason });
+          placed = true;
+          break;
+        }
+      }
+      if (!placed) report.push({ name, changed: false, reason: "not found" });
+    }
+    const outEntries = entries.map(e =>
+      changed[e.name] ? [e.name, utf8(partText[e.name])] : [e.name, e.data]);
+    return { bytes: buildZip(outEntries), report };
+  }
+
+  // ---- One call that does the whole pipeline ----
+  function analyze(bytes) {
+    const entries = readZip(bytes);
+    const parts = wordXmlParts(entries);
+    const hits = findBookmarks(parts);
+    return { entries, parts, hits };
+  }
+
+  const LCEngine = {
+    inflateRaw, readZip, wordXmlParts, findBookmarks, guessWidget, analyze, DICT,
+    crc32, buildZip, setBookmarkValue, getBookmarkText, blankBookmarkSpans, fillDocx,
+  };
+  if (typeof window !== "undefined") global.LCEngine = LCEngine;
+  else global.LCEngine = LCEngine;
+})(typeof window !== "undefined" ? window : globalThis);
+/*==LC_ENGINE_END==*/
+
+// ---- UI wiring (browser only) ----
+(function () {
+  if (typeof document === "undefined") return;
+  const E = window.LCEngine;
+  const $ = (id) => document.getElementById(id);
+  $("dictcount").textContent = Object.keys(E.DICT).length;
+
+  const drop = $("drop"), file = $("file"), status = $("status"), out = $("out");
+
+  function esc(s) { return String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
+
+  let current = null; // { bytes, parts, hits, fname }
+
+  // Option lists for dropdown widgets. (Standard lists; the workbook's exact
+  // named-range values can be swapped in later.)
+  const SALUTATIONS = ["Mr.", "Mrs.", "Ms.", "Miss", "Sir or Madam"];
+  const BRANCHES = ["Army", "Navy", "Air Force", "Marine Corps", "Coast Guard",
+    "Space Force", "Army Reserve", "Navy Reserve", "Air Force Reserve",
+    "Marine Corps Reserve", "Army National Guard", "Air National Guard"];
+
+  const widgetOf = (name) => (E.DICT[name] && E.DICT[name].widget) || E.guessWidget(name);
+
+  // Parse a free-text date into yyyy-mm-dd for <input type=date>, or "" if unsure.
+  function toISO(s) {
+    if (!s) return "";
+    const t = Date.parse(s);
+    if (isNaN(t)) return "";
+    const d = new Date(t), y = d.getFullYear();
+    if (y < 1900 || y > 2100) return "";
+    return `${y}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  }
+  // Read a control's output string (dates emit MM/DD/YYYY).
+  function readControl(el) {
+    if (el.dataset.widget === "date") {
+      if (!el.value) return "";
+      const [y, m, d] = el.value.split("-");
+      return `${m}/${d}/${y}`;
+    }
+    return el.value;
+  }
+  function isInvalid(el) {
+    const v = el.value.trim(), w = el.dataset.widget;
+    if (!v) return false;
+    if (w === "ssn") return !/^\d{3}-?\d{2}-?\d{4}$/.test(v);
+    if (w === "filenumber") return !/^[\d\s-]{6,12}$/.test(v);
+    return false;
+  }
+
+  function controlFor(name, i, cur) {
+    const w = widgetOf(name);
+    const a = `class="val" data-i="${i}" data-name="${esc(name)}" data-widget="${w}" data-orig="${esc(cur)}"`;
+    if (w === "salutation" || w === "branch") {
+      const opts = w === "salutation" ? SALUTATIONS : BRANCHES;
+      const all = opts.includes(cur) || !cur ? opts : [cur, ...opts];
+      return `<select ${a}><option value=""></option>` +
+        all.map(o => `<option${o === cur ? " selected" : ""}>${esc(o)}</option>`).join("") + `</select>`;
+    }
+    if (w === "multiline") return `<textarea ${a} rows="2">${esc(cur)}</textarea>`;
+    if (w === "date") {
+      const iso = toISO(cur);
+      return `<input type="date" ${a} data-iso="${iso}" value="${iso}">` +
+        `<div class="hint">${cur ? "was: " + esc(cur) : "MM/DD/YYYY"}</div>`;
+    }
+    if (w === "ssn") return `<input ${a} inputmode="numeric" placeholder="000-00-0000" value="${esc(cur)}">`;
+    if (w === "filenumber") return `<input ${a} inputmode="numeric" placeholder="000 000 000" value="${esc(cur)}">`;
+    if (w === "number") return `<input ${a} inputmode="decimal" value="${esc(cur)}">`;
+    return `<input ${a} value="${esc(cur)}">`;
+  }
+
+  function handle(arrayBuffer, fname) {
+    out.innerHTML = "";
+    try {
+      const bytes = new Uint8Array(arrayBuffer);
+      const t0 = performance.now();
+      const { entries, parts, hits } = E.analyze(bytes);
+      const ms = (performance.now() - t0).toFixed(1);
+      current = { bytes, parts, hits, fname };
+
+      // Word adds internal bookmarks (_Hlk…, _GoBack) — never form fields.
+      const formHits = hits.filter(h => !/^_/.test(h.name));
+      const internal = hits.length - formHits.length;
+      const deflated = entries.filter(e => e.method === 8).length;
+      const known = formHits.filter(h => E.DICT[h.name]).length;
+
+      status.innerHTML = `<span class="ok">✓ Parsed <b>${esc(fname)}</b> in ${ms} ms — `
+        + `${entries.length} zip entries (${deflated} DEFLATE), ${Object.keys(parts).length} word/*.xml parts scanned.</span>`;
+
+      const rows = formHits.map((h, i) => {
+        const d = E.DICT[h.name];
+        const cur = E.getBookmarkText(parts["word/" + h.part] || "", h.name);
+        return `<tr>
+          <td><code>${esc(h.name)}</code></td>
+          <td>${d ? `<span class="tag known">${esc(d.category)}</span>` : `<span class="tag unknown">unknown</span>`}</td>
+          <td>${d ? esc(d.label) : "<span class='muted'>—</span>"}</td>
+          <td><code>${esc(widgetOf(h.name))}</code></td>
+          <td>${controlFor(h.name, i, cur)}</td>
+          <td class="muted">${esc(h.part)}</td>
+        </tr>`;
+      }).join("");
+
+      out.innerHTML = `
+        <div class="summary">
+          <div class="stat"><b>${formHits.length}</b>fillable</div>
+          <div class="stat"><b>${known}</b>in dictionary</div>
+          <div class="stat"><b>${formHits.length - known}</b>unknown</div>
+          <div class="stat"><b>${internal}</b>internal (hidden)</div>
+        </div>
+        <table>
+          <thead><tr><th>Bookmark</th><th>Category</th><th>Field label</th><th>Widget</th><th>Value</th><th>In</th></tr></thead>
+          <tbody>${rows || `<tr><td colspan="6" class="muted">No <code>BM_</code> bookmarks found — add Word bookmarks named <code>BM_*</code> to your template.</td></tr>`}</tbody>
+        </table>
+        <div style="margin-top:1rem">
+          <button id="dl" ${formHits.length ? "" : "disabled"}>Download filled .docx</button>
+          <span id="dlnote" class="muted"></span>
+        </div>
+        <div class="parts">Parts scanned: ${Object.keys(parts).map(esc).join(", ") || "(none)"}</div>`;
+
+      const dl = $("dl");
+      if (dl) dl.addEventListener("click", download);
+      out.querySelectorAll(".val").forEach(el =>
+        el.addEventListener("input", () => el.classList.toggle("invalid", isInvalid(el))));
+    } catch (err) {
+      status.innerHTML = "";
+      out.innerHTML = `<p class="err">✗ ${esc(err.message)}</p>`;
+    }
+  }
+
+  function download() {
+    if (!current) return;
+    // Only send fields the user actually changed — leaves the rest byte-identical.
+    const values = {};
+    document.querySelectorAll(".val").forEach(el => {
+      const changed = el.dataset.widget === "date"
+        ? el.value !== el.dataset.iso
+        : readControl(el) !== el.dataset.orig;
+      if (changed) values[el.dataset.name] = readControl(el);
+    });
+    const { bytes, report } = E.fillDocx(current.bytes, values);
+    const changed = report.filter(r => r.changed).length;
+    const blob = new Blob([bytes], { type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = current.fname.replace(/\.docx$/i, "") + ".filled.docx";
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    $("dlnote").textContent = ` filled ${changed} field${changed === 1 ? "" : "s"} (STORE-zip, ${bytes.length} bytes)`;
+  }
+
+  function read(f) {
+    if (!f) return;
+    status.textContent = "Reading " + f.name + "…";
+    const r = new FileReader();
+    r.onload = () => handle(r.result, f.name);
+    r.onerror = () => { out.innerHTML = `<p class="err">Could not read file.</p>`; };
+    r.readAsArrayBuffer(f);
+  }
+
+  file.addEventListener("change", () => read(file.files[0]));
+  ["dragenter", "dragover"].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.add("over"); }));
+  ["dragleave", "drop"].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove("over"); }));
+  drop.addEventListener("drop", e => read(e.dataTransfer.files[0]));
+})();
+</script>
+</body>
+</html>
