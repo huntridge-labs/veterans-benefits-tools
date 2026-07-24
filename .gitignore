@@ -14,6 +14,11 @@ desktop.ini
 *.tmp
 *.log
 _*.txt
+.tmp_*/
+
+# Local-only working notes, plans, and source-analysis artifacts.
+# Anything that shouldn't be public lives here.
+.local/
 
 # Local environment
 .env
@@ -23,3 +28,10 @@ _*.txt
 dist/
 build/
 node_modules/
+
+# Claude Code machine-local settings
+.claude/settings.local.json
+
+# Generated test fixtures (reproducible via the spike's scripts —
+# `python make_test_docx.py`, `node verify-write.mjs`)
+letter-creator/spike/*.docx

@@ -1,0 +1,663 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>Letter Creator — docx bookmark spike</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font: 15px/1.5 system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+         margin: 0; padding: 2rem; max-width: 1000px; margin-inline: auto; }
+  h1 { font-size: 1.4rem; margin: 0 0 .25rem; }
+  .sub { color: #666; margin: 0 0 1.5rem; }
+  .drop { border: 2px dashed #999; border-radius: 10px; padding: 2.5rem 1rem;
+          text-align: center; cursor: pointer; transition: background .15s, border-color .15s; }
+  .drop.over { border-color: #2563eb; background: rgba(37,99,235,.07); }
+  .drop input { display: none; }
+  .muted { color: #777; font-size: .9rem; }
+  .summary { display: flex; gap: 1rem; flex-wrap: wrap; margin: 1.25rem 0; }
+  .stat { border: 1px solid #ccc4; border-radius: 8px; padding: .6rem .9rem; min-width: 90px; }
+  .stat b { display: block; font-size: 1.5rem; }
+  table { border-collapse: collapse; width: 100%; margin-top: .5rem; }
+  th, td { text-align: left; padding: .4rem .6rem; border-bottom: 1px solid #ccc4; vertical-align: top; }
+  th { font-size: .8rem; text-transform: uppercase; letter-spacing: .03em; color: #666; }
+  code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .9em; }
+  .tag { font-size: .75rem; padding: .1rem .45rem; border-radius: 999px; white-space: nowrap; }
+  .known { background: #16a34a22; color: #15803d; }
+  .unknown { background: #f59e0b22; color: #b45309; }
+  .err { color: #dc2626; white-space: pre-wrap; }
+  .ok { color: #15803d; }
+  .parts { font-size: .85rem; color: #555; margin-top: .5rem; }
+  .val { width: 100%; box-sizing: border-box; padding: .25rem .4rem; font: inherit; }
+  textarea.val { resize: vertical; min-height: 2.2em; }
+  .val.invalid { border-color: #dc2626; outline-color: #dc2626; background: #dc26260d; }
+  .hint { font-size: .72rem; color: #999; margin-top: .1rem; }
+  button { font: inherit; padding: .45rem .9rem; border-radius: 7px; border: 1px solid #2563eb;
+           background: #2563eb; color: #fff; cursor: pointer; }
+  button:disabled { opacity: .5; cursor: default; }
+  footer { margin-top: 2rem; color: #888; font-size: .8rem; }
+</style>
+</head>
+<body>
+  <h1>Letter Creator — <code>.docx</code> bookmark spike</h1>
+  <p class="sub">De-risk only. Loads a Word <code>.docx</code> entirely in the browser,
+     inflates it with pure JS, and lists every <code>BM_*</code> bookmark it finds —
+     cross-referenced against the field dictionary. No network, no upload (see CSP).</p>
+
+  <label class="drop" id="drop">
+    <input type="file" id="file" accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document">
+    <div><b>Drop a .docx here</b> or click to choose</div>
+    <div class="muted">Try <code>sample-letter.docx</code> in this folder, or a real template.</div>
+  </label>
+
+  <div id="status" class="muted" style="margin-top:1rem"></div>
+  <div id="out"></div>
+
+  <footer>
+    Dictionary: <span id="dictcount">0</span> known bookmark fields baked in.
+    Widget types shown are heuristic guesses (the real tool will use a curated column).
+  </footer>
+
+<script>
+/*==LC_ENGINE_START==*/
+(function (global) {
+  "use strict";
+
+  // ---- The field dictionary, injected at build time from Bookmarks.csv ----
+  const DICT = __DICTIONARY_JSON__;
+
+  // ---- Pure-JS raw DEFLATE (RFC 1951), ported from zlib's puff.c ----
+  // This is the one capability cod-wizard lacks: it only WRITES STORE-method
+  // zips, never reads a Word-compressed one.
+  const LBASE = [3,4,5,6,7,8,9,10,11,13,15,17,19,23,27,31,35,43,51,59,67,83,99,115,131,163,195,227,258];
+  const LEXT  = [0,0,0,0,0,0,0,0,1,1,1,1,2,2,2,2,3,3,3,3,4,4,4,4,5,5,5,5,0];
+  const DBASE = [1,2,3,4,5,7,9,13,17,25,33,49,65,97,129,193,257,385,513,769,1025,1537,2049,3073,4097,6145,8193,12289,16385,24577];
+  const DEXT  = [0,0,0,0,1,1,2,2,3,3,4,4,5,5,6,6,7,7,8,8,9,9,10,10,11,11,12,12,13,13];
+  const ORDER = [16,17,18,0,8,7,9,6,10,5,11,4,12,3,13,2,14,1,15];
+  const MAXBITS = 15;
+  let FIXED_L = null, FIXED_D = null;
+
+  function construct(lengths, n) {
+    const count = new Array(MAXBITS + 1).fill(0);
+    for (let s = 0; s < n; s++) count[lengths[s]]++;
+    count[0] = 0;
+    const offs = new Array(MAXBITS + 1).fill(0);
+    for (let len = 1; len < MAXBITS; len++) offs[len + 1] = offs[len] + count[len];
+    const symbol = new Array(n).fill(0);
+    for (let s = 0; s < n; s++) if (lengths[s] !== 0) symbol[offs[lengths[s]]++] = s;
+    return { count, symbol };
+  }
+
+  function inflateRaw(input) {
+    let incnt = 0, bitbuf = 0, bitcnt = 0;
+    const out = [];
+
+    function bits(need) {
+      let val = bitbuf;
+      while (bitcnt < need) {
+        if (incnt >= input.length) throw new Error("inflate: ran out of input");
+        val |= input[incnt++] << bitcnt;
+        bitcnt += 8;
+      }
+      bitbuf = val >>> need;
+      bitcnt -= need;
+      return val & ((1 << need) - 1);
+    }
+
+    function decode(h) {
+      let code = 0, first = 0, index = 0;
+      for (let len = 1; len <= MAXBITS; len++) {
+        code |= bits(1);
+        const count = h.count[len];
+        if (code - count < first) return h.symbol[index + (code - first)];
+        index += count; first += count; first <<= 1; code <<= 1;
+      }
+      throw new Error("inflate: invalid Huffman code");
+    }
+
+    function codes(lencode, distcode) {
+      let sym;
+      do {
+        sym = decode(lencode);
+        if (sym < 256) {
+          out.push(sym);
+        } else if (sym > 256) {
+          sym -= 257;
+          if (sym >= 29) throw new Error("inflate: invalid length symbol");
+          const len = LBASE[sym] + bits(LEXT[sym]);
+          const dsym = decode(distcode);
+          if (dsym >= 30) throw new Error("inflate: invalid distance symbol");
+          const dist = DBASE[dsym] + bits(DEXT[dsym]);
+          let from = out.length - dist;
+          if (from < 0) throw new Error("inflate: distance too far back");
+          for (let i = 0; i < len; i++) out.push(out[from++]);
+        }
+      } while (sym !== 256);
+    }
+
+    function stored() {
+      bitbuf = 0; bitcnt = 0;
+      if (incnt + 4 > input.length) throw new Error("inflate: bad stored header");
+      const len = input[incnt] | (input[incnt + 1] << 8);
+      incnt += 4; // skip LEN + NLEN
+      if (incnt + len > input.length) throw new Error("inflate: bad stored length");
+      for (let i = 0; i < len; i++) out.push(input[incnt++]);
+    }
+
+    function fixed() {
+      if (!FIXED_L) {
+        const l = new Array(288);
+        for (let i = 0; i < 144; i++) l[i] = 8;
+        for (let i = 144; i < 256; i++) l[i] = 9;
+        for (let i = 256; i < 280; i++) l[i] = 7;
+        for (let i = 280; i < 288; i++) l[i] = 8;
+        FIXED_L = construct(l, 288);
+        FIXED_D = construct(new Array(30).fill(5), 30);
+      }
+      codes(FIXED_L, FIXED_D);
+    }
+
+    function dynamic() {
+      const hlit = bits(5) + 257;
+      const hdist = bits(5) + 1;
+      const hclen = bits(4) + 4;
+      const clLengths = new Array(19).fill(0);
+      for (let i = 0; i < hclen; i++) clLengths[ORDER[i]] = bits(3);
+      const clCode = construct(clLengths, 19);
+      const lengths = new Array(hlit + hdist).fill(0);
+      let idx = 0;
+      while (idx < hlit + hdist) {
+        const sym = decode(clCode);
+        if (sym < 16) {
+          lengths[idx++] = sym;
+        } else {
+          let repVal = 0, repCnt = 0;
+          if (sym === 16) {
+            if (idx === 0) throw new Error("inflate: repeat with no previous length");
+            repVal = lengths[idx - 1]; repCnt = 3 + bits(2);
+          } else if (sym === 17) {
+            repCnt = 3 + bits(3);
+          } else {
+            repCnt = 11 + bits(7);
+          }
+          if (idx + repCnt > hlit + hdist) throw new Error("inflate: too many lengths");
+          while (repCnt--) lengths[idx++] = repVal;
+        }
+      }
+      const lencode = construct(lengths.slice(0, hlit), hlit);
+      const distcode = construct(lengths.slice(hlit), hdist);
+      codes(lencode, distcode);
+    }
+
+    let last;
+    do {
+      last = bits(1);
+      const type = bits(2);
+      if (type === 0) stored();
+      else if (type === 1) fixed();
+      else if (type === 2) dynamic();
+      else throw new Error("inflate: reserved block type");
+    } while (!last);
+
+    return Uint8Array.from(out);
+  }
+
+  // ---- Minimal ZIP reader (central directory; STORE + DEFLATE) ----
+  function readZip(bytes) {
+    const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const u16 = (o) => dv.getUint16(o, true);
+    const u32 = (o) => dv.getUint32(o, true);
+    const dec = new TextDecoder("utf-8");
+
+    let eocd = -1;
+    const minStart = Math.max(0, bytes.length - 22 - 65536);
+    for (let i = bytes.length - 22; i >= minStart; i--) {
+      if (u32(i) === 0x06054b50) { eocd = i; break; }
+    }
+    if (eocd < 0) throw new Error("Not a zip/docx: end-of-central-directory not found");
+
+    const count = u16(eocd + 10);
+    let p = u32(eocd + 16);
+    const entries = [];
+    for (let n = 0; n < count; n++) {
+      if (u32(p) !== 0x02014b50) throw new Error("Corrupt central directory at " + p);
+      const method = u16(p + 10);
+      const compSize = u32(p + 20);
+      const uncompSize = u32(p + 24);
+      const nameLen = u16(p + 28);
+      const extraLen = u16(p + 30);
+      const commentLen = u16(p + 32);
+      const lho = u32(p + 42);
+      const name = dec.decode(bytes.subarray(p + 46, p + 46 + nameLen));
+      if (u32(lho) !== 0x04034b50) throw new Error("Corrupt local header for " + name);
+      const dataStart = lho + 30 + u16(lho + 26) + u16(lho + 28);
+      const compressed = bytes.subarray(dataStart, dataStart + compSize);
+      let data;
+      if (method === 0) data = compressed.slice();
+      else if (method === 8) data = inflateRaw(compressed);
+      else throw new Error("Unsupported compression method " + method + " in " + name);
+      entries.push({ name, method, compressed, data, uncompSize });
+      p += 46 + nameLen + extraLen + commentLen;
+    }
+    return entries;
+  }
+
+  // ---- OOXML helpers ----
+  function wordXmlParts(entries) {
+    const dec = new TextDecoder("utf-8");
+    const parts = {};
+    for (const e of entries) {
+      if (/^word\/(document|header\d*|footer\d*)\.xml$/.test(e.name)) {
+        parts[e.name] = dec.decode(e.data);
+      }
+    }
+    return parts;
+  }
+
+  function findBookmarks(parts) {
+    const re = /<w:bookmarkStart\b[^>]*\bw:name="([^"]*)"[^>]*>/g;
+    const found = [];
+    for (const part in parts) {
+      let m;
+      while ((m = re.exec(parts[part])) !== null) {
+        found.push({ name: m[1], part: part.replace(/^word\//, "") });
+      }
+    }
+    return found;
+  }
+
+  // ---- Heuristic widget guess (placeholder for the curated column) ----
+  function guessWidget(name) {
+    if (/Date|_Dt\b|Dt$|Today|EOD|RAD|DOB|Year/i.test(name)) return "date";
+    if (/Salutation|Prefix/i.test(name)) return "salutation";
+    if (/Branch|MilPO/i.test(name)) return "branch";
+    if (/\bState\b|Postal/i.test(name)) return "state";
+    if (/SSN|File|Number|Amount|Percent|Days|Phone|Num/i.test(name)) return "number/masked";
+    if (/Address|Header|Para|Paragraph|Intro|Body|Reason|Text|Notification|Bullets|List|Description|Language|Lang/i.test(name)) return "multiline";
+    return "text";
+  }
+
+  // ===================================================================
+  //  WRITE-BACK  — fill bookmark values and re-emit a valid .docx.
+  //  We never DEFLATE on write: a STORE-method zip (uncompressed) is a
+  //  valid OOXML package that Word opens fine, so we reuse cod-wizard's
+  //  proven buildZip/crc32 and skip needing a compressor.
+  // ===================================================================
+  const CRC_TABLE = (() => {
+    const t = new Uint32Array(256);
+    for (let n = 0; n < 256; n++) {
+      let c = n;
+      for (let k = 0; k < 8; k++) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+      t[n] = c >>> 0;
+    }
+    return t;
+  })();
+  function crc32(bytes) {
+    let c = 0xFFFFFFFF;
+    for (let i = 0; i < bytes.length; i++) c = CRC_TABLE[(c ^ bytes[i]) & 0xFF] ^ (c >>> 8);
+    return (c ^ 0xFFFFFFFF) >>> 0;
+  }
+  function utf8(s) { return new TextEncoder().encode(s); }
+
+  // STORE-method zip writer. entries: [[name, Uint8Array], ...] -> Uint8Array.
+  // Byte-layout matches cod-wizard.html's buildZip (known-good on GFE).
+  function buildZip(entries) {
+    const local = [], central = [];
+    let offset = 0;
+    for (const [path, data] of entries) {
+      const nameBytes = utf8(path);
+      const crc = crc32(data), size = data.length;
+      const lh = new Uint8Array(30 + nameBytes.length);
+      const dv = new DataView(lh.buffer);
+      dv.setUint32(0, 0x04034b50, true); dv.setUint16(4, 20, true);
+      dv.setUint16(8, 0, true);                 // method 0 = STORE
+      dv.setUint16(12, 0x21, true);             // dummy date
+      dv.setUint32(14, crc, true);
+      dv.setUint32(18, size, true); dv.setUint32(22, size, true);
+      dv.setUint16(26, nameBytes.length, true);
+      lh.set(nameBytes, 30);
+      local.push(lh, data);
+      const cd = new Uint8Array(46 + nameBytes.length);
+      const cv = new DataView(cd.buffer);
+      cv.setUint32(0, 0x02014b50, true); cv.setUint16(4, 20, true); cv.setUint16(6, 20, true);
+      cv.setUint16(12, 0x21, true);
+      cv.setUint32(16, crc, true);
+      cv.setUint32(20, size, true); cv.setUint32(24, size, true);
+      cv.setUint16(28, nameBytes.length, true);
+      cv.setUint32(42, offset, true);
+      cd.set(nameBytes, 46);
+      central.push(cd);
+      offset += lh.length + data.length;
+    }
+    const cdSize = central.reduce((a, c) => a + c.length, 0);
+    const eocd = new Uint8Array(22);
+    const ev = new DataView(eocd.buffer);
+    ev.setUint32(0, 0x06054b50, true);
+    ev.setUint16(8, entries.length, true); ev.setUint16(10, entries.length, true);
+    ev.setUint32(12, cdSize, true); ev.setUint32(16, offset, true);
+    const chunks = [...local, ...central, eocd];
+    const total = chunks.reduce((a, c) => a + c.length, 0);
+    const outBytes = new Uint8Array(total);
+    let pos = 0;
+    for (const c of chunks) { outBytes.set(c, pos); pos += c.length; }
+    return outBytes;
+  }
+
+  // Escape a string for use as XML element text (not attributes).
+  function escapeXmlText(s) {
+    return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  }
+
+  // Build a single run carrying `value`. Newlines become <w:br/>; rPr (run
+  // properties cloned from the existing bookmark content) preserves formatting.
+  function buildRun(value, rPr) {
+    const text = String(value).split("\n").map((line, i) =>
+      (i > 0 ? "<w:br/>" : "") + `<w:t xml:space="preserve">${escapeXmlText(line)}</w:t>`
+    ).join("");
+    return `<w:r>${rPr || ""}${text}</w:r>`;
+  }
+
+  function attr(tag, name) {
+    const m = new RegExp("\\b" + name.replace(":", "\\:") + '="([^"]*)"').exec(tag);
+    return m ? m[1] : null;
+  }
+  function findBookmarkStartTag(xml, name) {
+    const re = /<w:bookmarkStart\b[^>]*>/g;
+    let m;
+    while ((m = re.exec(xml)) !== null) {
+      if (attr(m[0], "w:name") === name) {
+        return { id: attr(m[0], "w:id"), tagStart: m.index, tagEnd: m.index + m[0].length };
+      }
+    }
+    return null;
+  }
+  function findBookmarkEndTag(xml, id, from) {
+    const re = /<w:bookmarkEnd\b[^>]*>/g;
+    re.lastIndex = from || 0;
+    let m;
+    while ((m = re.exec(xml)) !== null) {
+      if (attr(m[0], "w:id") === id) return { tagStart: m.index, tagEnd: m.index + m[0].length };
+    }
+    return null;
+  }
+
+  // Replace the content of one bookmark with `value`. Returns {xml, changed, mode}.
+  // The bookmarkStart/End markers are LEFT IN PLACE so the document stays
+  // re-fillable and nothing outside the span is touched.
+  function setBookmarkValue(xml, name, value) {
+    const start = findBookmarkStartTag(xml, name);
+    if (!start || start.id == null) return { xml, changed: false, reason: "start not found" };
+    const end = findBookmarkEndTag(xml, start.id, start.tagEnd);
+    if (!end) return { xml, changed: false, reason: "matching end not found" };
+    const span = xml.slice(start.tagEnd, end.tagStart);
+    const isBlock = /<\/w:p>|<w:p[ >]|<w:tbl[ >]|<w:tc[ >]/.test(span);
+    let newSpan, mode;
+    if (!isBlock) {
+      // Common case: bookmark sits inside one paragraph. Replace its runs with
+      // a single run, cloning the first rPr so formatting carries over.
+      const rpr = /<w:rPr>[\s\S]*?<\/w:rPr>/.exec(span);
+      newSpan = buildRun(value, rpr ? rpr[0] : "");
+      mode = "inline";
+    } else {
+      // Block bookmark (spans paragraphs/tables): only touch text, never
+      // structure — write the value into the first <w:t>, blank the rest.
+      let first = true;
+      newSpan = span.replace(/(<w:t\b[^>]*>)([\s\S]*?)(<\/w:t>)/g, (_m, open, _inner, close) => {
+        const o = /xml:space=/.test(open) ? open : open.replace(/>$/, ' xml:space="preserve">');
+        return o + (first ? (first = false, escapeXmlText(String(value).replace(/\n/g, " "))) : "") + close;
+      });
+      mode = "block";
+    }
+    return { xml: xml.slice(0, start.tagEnd) + newSpan + xml.slice(end.tagStart), changed: true, mode };
+  }
+
+  // Current text inside a bookmark (for prefilling the form).
+  function getBookmarkText(xml, name) {
+    const start = findBookmarkStartTag(xml, name);
+    if (!start || start.id == null) return "";
+    const end = findBookmarkEndTag(xml, start.id, start.tagEnd);
+    if (!end) return "";
+    const span = xml.slice(start.tagEnd, end.tagStart);
+    const t = span.match(/<w:t\b[^>]*>([\s\S]*?)<\/w:t>/g) || [];
+    return t.map(x => x.replace(/<[^>]*>/g, "")).join("")
+            .replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+  }
+
+  // Blank every top-level bookmark's inner span with a sentinel. Two docs that
+  // are equal after this differ ONLY inside bookmark spans — the integrity
+  // guarantee the round-trip test asserts.
+  function blankBookmarkSpans(xml) {
+    const spans = [];
+    const re = /<w:bookmarkStart\b[^>]*>/g;
+    let m;
+    while ((m = re.exec(xml)) !== null) {
+      const id = attr(m[0], "w:id");
+      if (id == null) continue;
+      const end = findBookmarkEndTag(xml, id, m.index + m[0].length);
+      if (end) spans.push({ s: m.index + m[0].length, e: end.tagStart });
+    }
+    spans.sort((a, b) => a.s - b.s);
+    let out = "", pos = 0, lastEnd = -1;
+    for (const sp of spans) {
+      if (sp.s < lastEnd) continue;          // skip nested/overlapping
+      out += xml.slice(pos, sp.s) + "";
+      pos = sp.e; lastEnd = sp.e;
+    }
+    return out + xml.slice(pos);
+  }
+
+  // Fill a docx: original bytes + {name: value} -> {bytes, report}.
+  // Real Word parts start with a UTF-8 BOM; we decode with ignoreBOM so the
+  // BOM survives in the string and re-encoding is byte-faithful. Parts we don't
+  // actually edit are passed through as the ORIGINAL bytes — never re-encoded —
+  // so nothing but the filled spans can possibly change.
+  function fillDocx(originalBytes, values) {
+    const entries = readZip(originalBytes);
+    const dec = new TextDecoder("utf-8", { ignoreBOM: true });
+    const partText = {}, changed = {};
+    for (const e of entries) {
+      if (/^word\/(document|header\d*|footer\d*)\.xml$/.test(e.name)) partText[e.name] = dec.decode(e.data);
+    }
+    const report = [];
+    for (const name of Object.keys(values)) {
+      let placed = false;
+      for (const part in partText) {
+        if (partText[part].includes('w:name="' + name + '"')) {
+          const r = setBookmarkValue(partText[part], name, values[name]);
+          if (r.changed) { partText[part] = r.xml; changed[part] = true; }
+          report.push({ name, part: part.replace(/^word\//, ""), changed: r.changed, mode: r.mode, reason: r.reason });
+          placed = true;
+          break;
+        }
+      }
+      if (!placed) report.push({ name, changed: false, reason: "not found" });
+    }
+    const outEntries = entries.map(e =>
+      changed[e.name] ? [e.name, utf8(partText[e.name])] : [e.name, e.data]);
+    return { bytes: buildZip(outEntries), report };
+  }
+
+  // ---- One call that does the whole pipeline ----
+  function analyze(bytes) {
+    const entries = readZip(bytes);
+    const parts = wordXmlParts(entries);
+    const hits = findBookmarks(parts);
+    return { entries, parts, hits };
+  }
+
+  const LCEngine = {
+    inflateRaw, readZip, wordXmlParts, findBookmarks, guessWidget, analyze, DICT,
+    crc32, buildZip, setBookmarkValue, getBookmarkText, blankBookmarkSpans, fillDocx,
+  };
+  if (typeof window !== "undefined") global.LCEngine = LCEngine;
+  else global.LCEngine = LCEngine;
+})(typeof window !== "undefined" ? window : globalThis);
+/*==LC_ENGINE_END==*/
+
+// ---- UI wiring (browser only) ----
+(function () {
+  if (typeof document === "undefined") return;
+  const E = window.LCEngine;
+  const $ = (id) => document.getElementById(id);
+  $("dictcount").textContent = Object.keys(E.DICT).length;
+
+  const drop = $("drop"), file = $("file"), status = $("status"), out = $("out");
+
+  function esc(s) { return String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
+
+  let current = null; // { bytes, parts, hits, fname }
+
+  // Option lists for dropdown widgets. (Standard lists; the workbook's exact
+  // named-range values can be swapped in later.)
+  const SALUTATIONS = ["Mr.", "Mrs.", "Ms.", "Miss", "Sir or Madam"];
+  const BRANCHES = ["Army", "Navy", "Air Force", "Marine Corps", "Coast Guard",
+    "Space Force", "Army Reserve", "Navy Reserve", "Air Force Reserve",
+    "Marine Corps Reserve", "Army National Guard", "Air National Guard"];
+
+  const widgetOf = (name) => (E.DICT[name] && E.DICT[name].widget) || E.guessWidget(name);
+
+  // Parse a free-text date into yyyy-mm-dd for <input type=date>, or "" if unsure.
+  function toISO(s) {
+    if (!s) return "";
+    const t = Date.parse(s);
+    if (isNaN(t)) return "";
+    const d = new Date(t), y = d.getFullYear();
+    if (y < 1900 || y > 2100) return "";
+    return `${y}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  }
+  // Read a control's output string (dates emit MM/DD/YYYY).
+  function readControl(el) {
+    if (el.dataset.widget === "date") {
+      if (!el.value) return "";
+      const [y, m, d] = el.value.split("-");
+      return `${m}/${d}/${y}`;
+    }
+    return el.value;
+  }
+  function isInvalid(el) {
+    const v = el.value.trim(), w = el.dataset.widget;
+    if (!v) return false;
+    if (w === "ssn") return !/^\d{3}-?\d{2}-?\d{4}$/.test(v);
+    if (w === "filenumber") return !/^[\d\s-]{6,12}$/.test(v);
+    return false;
+  }
+
+  function controlFor(name, i, cur) {
+    const w = widgetOf(name);
+    const a = `class="val" data-i="${i}" data-name="${esc(name)}" data-widget="${w}" data-orig="${esc(cur)}"`;
+    if (w === "salutation" || w === "branch") {
+      const opts = w === "salutation" ? SALUTATIONS : BRANCHES;
+      const all = opts.includes(cur) || !cur ? opts : [cur, ...opts];
+      return `<select ${a}><option value=""></option>` +
+        all.map(o => `<option${o === cur ? " selected" : ""}>${esc(o)}</option>`).join("") + `</select>`;
+    }
+    if (w === "multiline") return `<textarea ${a} rows="2">${esc(cur)}</textarea>`;
+    if (w === "date") {
+      const iso = toISO(cur);
+      return `<input type="date" ${a} data-iso="${iso}" value="${iso}">` +
+        `<div class="hint">${cur ? "was: " + esc(cur) : "MM/DD/YYYY"}</div>`;
+    }
+    if (w === "ssn") return `<input ${a} inputmode="numeric" placeholder="000-00-0000" value="${esc(cur)}">`;
+    if (w === "filenumber") return `<input ${a} inputmode="numeric" placeholder="000 000 000" value="${esc(cur)}">`;
+    if (w === "number") return `<input ${a} inputmode="decimal" value="${esc(cur)}">`;
+    return `<input ${a} value="${esc(cur)}">`;
+  }
+
+  function handle(arrayBuffer, fname) {
+    out.innerHTML = "";
+    try {
+      const bytes = new Uint8Array(arrayBuffer);
+      const t0 = performance.now();
+      const { entries, parts, hits } = E.analyze(bytes);
+      const ms = (performance.now() - t0).toFixed(1);
+      current = { bytes, parts, hits, fname };
+
+      // Word adds internal bookmarks (_Hlk…, _GoBack) — never form fields.
+      const formHits = hits.filter(h => !/^_/.test(h.name));
+      const internal = hits.length - formHits.length;
+      const deflated = entries.filter(e => e.method === 8).length;
+      const known = formHits.filter(h => E.DICT[h.name]).length;
+
+      status.innerHTML = `<span class="ok">✓ Parsed <b>${esc(fname)}</b> in ${ms} ms — `
+        + `${entries.length} zip entries (${deflated} DEFLATE), ${Object.keys(parts).length} word/*.xml parts scanned.</span>`;
+
+      const rows = formHits.map((h, i) => {
+        const d = E.DICT[h.name];
+        const cur = E.getBookmarkText(parts["word/" + h.part] || "", h.name);
+        return `<tr>
+          <td><code>${esc(h.name)}</code></td>
+          <td>${d ? `<span class="tag known">${esc(d.category)}</span>` : `<span class="tag unknown">unknown</span>`}</td>
+          <td>${d ? esc(d.label) : "<span class='muted'>—</span>"}</td>
+          <td><code>${esc(widgetOf(h.name))}</code></td>
+          <td>${controlFor(h.name, i, cur)}</td>
+          <td class="muted">${esc(h.part)}</td>
+        </tr>`;
+      }).join("");
+
+      out.innerHTML = `
+        <div class="summary">
+          <div class="stat"><b>${formHits.length}</b>fillable</div>
+          <div class="stat"><b>${known}</b>in dictionary</div>
+          <div class="stat"><b>${formHits.length - known}</b>unknown</div>
+          <div class="stat"><b>${internal}</b>internal (hidden)</div>
+        </div>
+        <table>
+          <thead><tr><th>Bookmark</th><th>Category</th><th>Field label</th><th>Widget</th><th>Value</th><th>In</th></tr></thead>
+          <tbody>${rows || `<tr><td colspan="6" class="muted">No <code>BM_</code> bookmarks found — add Word bookmarks named <code>BM_*</code> to your template.</td></tr>`}</tbody>
+        </table>
+        <div style="margin-top:1rem">
+          <button id="dl" ${formHits.length ? "" : "disabled"}>Download filled .docx</button>
+          <span id="dlnote" class="muted"></span>
+        </div>
+        <div class="parts">Parts scanned: ${Object.keys(parts).map(esc).join(", ") || "(none)"}</div>`;
+
+      const dl = $("dl");
+      if (dl) dl.addEventListener("click", download);
+      out.querySelectorAll(".val").forEach(el =>
+        el.addEventListener("input", () => el.classList.toggle("invalid", isInvalid(el))));
+    } catch (err) {
+      status.innerHTML = "";
+      out.innerHTML = `<p class="err">✗ ${esc(err.message)}</p>`;
+    }
+  }
+
+  function download() {
+    if (!current) return;
+    // Only send fields the user actually changed — leaves the rest byte-identical.
+    const values = {};
+    document.querySelectorAll(".val").forEach(el => {
+      const changed = el.dataset.widget === "date"
+        ? el.value !== el.dataset.iso
+        : readControl(el) !== el.dataset.orig;
+      if (changed) values[el.dataset.name] = readControl(el);
+    });
+    const { bytes, report } = E.fillDocx(current.bytes, values);
+    const changed = report.filter(r => r.changed).length;
+    const blob = new Blob([bytes], { type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = current.fname.replace(/\.docx$/i, "") + ".filled.docx";
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    $("dlnote").textContent = ` filled ${changed} field${changed === 1 ? "" : "s"} (STORE-zip, ${bytes.length} bytes)`;
+  }
+
+  function read(f) {
+    if (!f) return;
+    status.textContent = "Reading " + f.name + "…";
+    const r = new FileReader();
+    r.onload = () => handle(r.result, f.name);
+    r.onerror = () => { out.innerHTML = `<p class="err">Could not read file.</p>`; };
+    r.readAsArrayBuffer(f);
+  }
+
+  file.addEventListener("change", () => read(file.files[0]));
+  ["dragenter", "dragover"].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.add("over"); }));
+  ["dragleave", "drop"].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove("over"); }));
+  drop.addEventListener("drop", e => read(e.dataTransfer.files[0]));
+})();
+</script>
+</body>
+</html>
